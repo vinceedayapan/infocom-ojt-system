@@ -46,8 +46,6 @@
   background: var(--sd-bg);
   color: var(--sd-ink);
   font-family: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-  display: flex;
-  flex-direction: column;
 }
 .sd *, .sd *::before, .sd *::after { box-sizing: border-box; }
 .sd h1, .sd h2, .sd p { margin: 0; }
@@ -82,18 +80,13 @@ html[data-theme]:not([data-theme="minimal-light"]) .sd {
 }
 
 .sd-wrap {
-  flex: 1 1 auto;
-  width: 100%;
   max-width: 1160px;
   margin: 0 auto;
-  padding: 26px 28px 40px;
-  display: flex;
-  flex-direction: column;
+  padding: 26px 28px 56px;
 }
 
 /* ── HEADER ── */
 .sd-head {
-  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -187,9 +180,36 @@ html[data-theme]:not([data-theme="minimal-light"]) .sd {
 .sd-recent { grid-area: 2 / 1; }
 .sd-tasks  { grid-area: 2 / 2; view-transition-name: sd-tasks; }
 
-.sd-grid.is-expanded { flex: 1 1 auto; }   /* fill the window: Hours stays compact, Recent + Tasks stretch to the bottom */
-.sd-grid.is-expanded .sd-tasks { grid-area: 1 / 2 / 3 / 3; }
-.sd-grid.is-expanded .sd-time  { display: none; }
+/* Normal view: Recent Attendance and Tasks end on the same line */
+.sd-recent, .sd-tasks { align-self: stretch; }
+
+/* Tasks expanded: Recent keeps the exact height it had a moment ago (set from JS),
+   so it never resizes or follows the Tasks card */
+.sd-grid.is-tasks .sd-recent {
+  align-self: start;
+  height: var(--sd-recent-h, auto);
+}
+
+/* Expanded: Tasks covers the Time In / Out card. The Time card stays in place (just invisible)
+   so row 1 keeps its height and the Hours card does not resize. */
+.sd-grid.is-tasks .sd-tasks {
+  grid-area: 1 / 2 / 3 / 3;
+  align-self: stretch;
+  position: relative;
+  z-index: 1;
+}
+.sd-grid.is-tasks .sd-time { visibility: hidden; }
+
+/* Attendance expanded: the Recent card grows to the right across the Tasks card's space.
+   Hours + Time cards stay exactly as they are. */
+.sd-recent { view-transition-name: sd-recent; }
+.sd-grid.is-att .sd-recent {
+  grid-area: 2 / 1 / 3 / 3;
+  align-self: start;
+  position: relative;
+  z-index: 1;
+}
+.sd-grid.is-att .sd-tasks { display: none; }
 
 .sd-card {
   border-radius: 18px;
@@ -263,6 +283,15 @@ html[data-theme]:not([data-theme="minimal-light"]) .sd {
   color: var(--sd-danger);
   border-color: var(--sd-danger-line);
 }
+/* "Done for today": looks finished, not broken — stays fully legible */
+.sd-btn--done,
+.sd-btn--done:disabled {
+  background: var(--sd-tile);
+  color: var(--sd-ink);
+  border-color: var(--sd-line);
+  opacity: 1;
+  cursor: default;
+}
 
 /* ── TOTAL HOURS ── */
 .sd-hours {
@@ -278,6 +307,21 @@ html[data-theme]:not([data-theme="minimal-light"]) .sd {
   line-height: 1;
   letter-spacing: -0.03em;
   color: var(--sd-hero);
+}
+.sd-hours-number.is-long { font-size: 3.4rem; }
+.sd-hours-bottom { display: flex; flex-direction: column; gap: 10px; }
+.sd-progress {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.18);
+  overflow: hidden;
+}
+.sd-progress > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--sd-hero);
+  transition: width 0.4s ease;
 }
 .sd-hours-foot {
   display: flex;
@@ -584,8 +628,206 @@ html[data-theme]:not([data-theme="minimal-light"]) .sd {
   overflow: clip;
   border-radius: 18px;
 }
+::view-transition-group(sd-recent) {
+  animation-duration: 0.42s;
+  animation-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1);
+  overflow: clip;
+  border-radius: 18px;
+}
+/* The card changes width, so show the content at natural size and reveal it (no stretching) */
+::view-transition-old(sd-recent),
+::view-transition-new(sd-recent) {
+  width: 100%;
+  height: 100%;
+  object-fit: none;
+  object-position: left top;
+}
 ::view-transition-old(root),
 ::view-transition-new(root) { animation-duration: 0.3s; }
+
+/* ── ATTENDANCE PANEL (expanded Recent card) ── */
+.sd-btn--ghost {
+  background: rgba(255, 255, 255, 0.12);
+  color: var(--sd-on-navy);
+}
+
+.sd-att-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+}
+.sd-att-top-left { display: flex; align-items: center; gap: 14px; }
+
+.sd-alert--navy {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.22);
+  color: var(--sd-on-navy);
+}
+
+.sd-att-stats {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(180px, 230px);
+  gap: 14px;
+  margin-top: 18px;
+}
+.sd-att-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--sd-navy-row);
+}
+.sd-att-stat-label {
+  font-size: 0.72rem;
+  font-weight: 500;
+  color: var(--sd-on-navy-muted);
+}
+.sd-att-stat-value {
+  font-size: 1.9rem;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: -0.02em;
+}
+.sd-att-stat-unit {
+  font-size: 0.72rem;
+  color: var(--sd-on-navy-muted);
+}
+
+.sd-att-select-wrap { position: relative; display: flex; margin-top: 2px; }
+.sd-att-select {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 100%;
+  height: 38px;
+  padding: 0 34px 0 12px;
+  border: none;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.12);
+  color: var(--sd-on-navy);
+  font-family: inherit;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.sd-att-select option { background: var(--sd-card); color: var(--sd-ink); }
+.sd-att-chev {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  color: var(--sd-on-navy);
+  pointer-events: none;
+}
+
+.sd-att-table {
+  margin-top: 14px;
+  border-radius: 14px;
+  background: var(--sd-navy-row);
+  overflow: hidden;
+}
+.sd-att-row {
+  display: grid;
+  grid-template-columns: 1.3fr 1fr 1fr 0.8fr;
+  gap: 12px;
+  align-items: center;
+  padding: 13px 18px;
+  font-size: 0.8rem;
+}
+.sd-att-row + .sd-att-row { border-top: 1px solid rgba(255, 255, 255, 0.08); }
+.sd-att-row--head {
+  background: rgba(255, 255, 255, 0.08);
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--sd-on-navy-muted);
+}
+.sd-att-date { font-weight: 600; }
+.sd-att-mlabel { display: none; }
+.sd-att-rows { max-height: 56vh; overflow-y: auto; }
+
+.sd-att-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 52px 20px;
+  text-align: center;
+  font-size: 0.76rem;
+  line-height: 1.5;
+  color: var(--sd-on-navy-muted);
+}
+.sd-att-empty strong { font-size: 0.9rem; color: var(--sd-on-navy); }
+.sd-att-empty-icon {
+  width: 38px;
+  height: 38px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--sd-on-navy);
+}
+
+.sd .sd-att-select:focus-visible {
+  outline: 2px solid var(--sd-on-navy);
+  outline-offset: 2px;
+}
+
+/* ── PHONE MENU (burger) ── */
+.sd-menu { display: none; position: relative; }
+.sd-menu-btn {
+  width: 44px;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--sd-navy);
+  color: var(--sd-on-navy);
+  border: none;
+  border-radius: 12px;
+  cursor: pointer;
+}
+.sd-menu-panel {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 8px);
+  z-index: 50;
+  min-width: 220px;
+  padding: 6px;
+  background: var(--sd-navy);
+  color: var(--sd-on-navy);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 14px;
+  box-shadow: 0 14px 34px rgba(8, 25, 48, 0.28);
+  animation: sd-menu-in 0.14s ease-out;
+}
+@keyframes sd-menu-in {
+  from { opacity: 0; transform: translateY(-6px); }
+  to   { opacity: 1; transform: none; }
+}
+.sd-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  height: 46px;
+  padding: 0 12px;
+  background: none;
+  border: none;
+  border-radius: 9px;
+  color: inherit;
+  font-family: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.sd-menu-item:hover { background: rgba(255, 255, 255, 0.12); }
+.sd .sd-menu-btn:focus-visible { outline: 2px solid var(--sd-primary); outline-offset: 2px; }
+.sd .sd-menu-item:focus-visible { outline: 2px solid var(--sd-on-navy); outline-offset: -2px; background: rgba(255, 255, 255, 0.12); }
 
 /* ── FOCUS + MOTION ── */
 .sd .sd-btn:focus-visible,
@@ -599,6 +841,7 @@ html[data-theme]:not([data-theme="minimal-light"]) .sd {
 }
 @media (prefers-reduced-motion: reduce) {
   .sd * { transition: none !important; }
+  .sd-menu-panel { animation: none; }
 }
 
 /* ── RESPONSIVE ── */
@@ -610,7 +853,8 @@ html[data-theme]:not([data-theme="minimal-light"]) .sd {
   }
   /* On small screens the action comes first */
   .sd-hours, .sd-time, .sd-recent, .sd-tasks,
-  .sd-grid.is-expanded .sd-tasks { grid-area: auto; }
+  .sd-grid.is-tasks .sd-tasks,
+  .sd-grid.is-att .sd-recent { grid-area: auto; }
   .sd-time   { order: 1; }
   .sd-hours  { order: 2; min-height: 0; }
   .sd-tasks  { order: 3; }
@@ -618,21 +862,56 @@ html[data-theme]:not([data-theme="minimal-light"]) .sd {
   .sd-hours-number { font-size: 3.4rem; }
 
   /* Expanded on a phone: the Tasks card takes over under the header */
-  .sd-grid.is-expanded .sd-hours,
-  .sd-grid.is-expanded .sd-recent { display: none; }
+  .sd-grid.is-tasks .sd-time,
+  .sd-grid.is-tasks .sd-hours,
+  .sd-grid.is-tasks .sd-recent { display: none; }
+  .sd-grid.is-tasks .sd-tasks { align-self: start; }
+
+  /* Attendance expanded on a phone: it takes over under the header too */
+  .sd-grid.is-att .sd-time,
+  .sd-grid.is-att .sd-hours,
+  .sd-grid.is-att .sd-tasks { display: none; }
+  .sd-att-rows { max-height: none; }
   .sd-tasks.is-expanded .sd-task-list { max-height: none; }
 }
 
 @media (max-width: 640px) {
-  .sd-head { flex-direction: column; align-items: flex-start; }
-  .sd-head-actions { width: 100%; justify-content: space-between; }
-  .sd-tool-label { display: none; }
-  .sd-tool { padding: 0 12px; }
+  .sd-head {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "text menu" "pill pill";
+    align-items: start;
+    gap: 12px;
+  }
+  .sd-head-text    { grid-area: text; }
+  .sd-head-actions { display: contents; }
+  .sd-toolbar      { display: none; }
+  .sd-menu         { display: block; grid-area: menu; }
+  .sd-shift-pill   { grid-area: pill; justify-self: start; }
   .sd-card { padding: 18px; }
   .sd-clock { font-size: 1.7rem; }
 }
 
 @media (max-width: 640px) {
+  .sd-att-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sd-att-stat--filter { grid-column: 1 / -1; }
+  .sd-att-row--head { display: none; }
+  .sd-att-row {
+    grid-template-columns: 1fr 1fr;
+    grid-template-areas: "date dur" "in out";
+    row-gap: 6px;
+    padding: 12px 14px;
+  }
+  .sd-att-date { grid-area: date; }
+  .sd-att-dur  { grid-area: dur; justify-self: end; }
+  .sd-att-in   { grid-area: in; }
+  .sd-att-out  { grid-area: out; }
+  .sd-att-mlabel {
+    display: inline;
+    margin-right: 6px;
+    font-size: 0.68rem;
+    color: var(--sd-on-navy-muted);
+  }
   .sd-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   /* Task rows: status control drops under the text */
   .sd-task--full { flex-wrap: wrap; }

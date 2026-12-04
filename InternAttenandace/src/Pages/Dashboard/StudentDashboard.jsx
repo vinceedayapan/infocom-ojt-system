@@ -1,7 +1,7 @@
 import { useState, useEffect, useLayoutEffect, useRef } from 'react'
 import { flushSync } from 'react-dom'
 import './StudentDashboard.css'
-import AttendancePage from '../Attendance/AttendancePage'
+import { formatLog, getAvailableMonths, monthLabel, sumMinutes, formatHours, downloadMyExcel } from './attendanceUtils'
 import { timeIn, timeOut, getAttendanceLogs, getTasksForInternAll, updateTaskStatus, getUser, logoutUser, changePassword } from '../../firebase'
 import ThemePicker from '../../components/ThemePicker'
 
@@ -38,12 +38,6 @@ function getActiveShiftDate(shift) {
     return toLocalDate(y)
   }
   return toLocalDate(now)
-}
-function formatLog(log) {
-  const timeInStr  = log.timeIn?.toDate  ? formatLogTime(log.timeIn.toDate())  : '—'
-  const timeOutStr = log.timeOut?.toDate ? formatLogTime(log.timeOut.toDate()) : '—'
-  const dateStr    = log.date ? new Date(log.date + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', weekday: 'short' }) : '—'
-  return { date: dateStr, timeIn: timeInStr, timeOut: timeOutStr, duration: log.duration || '—' }
 }
 
 // Runs a state change inside a browser view transition (smooth morph) when supported;
@@ -95,6 +89,18 @@ const ArrowLeftIcon = () => (
 )
 const ChevronDownIcon = () => (
   <Icon size={14}><path d="m6 9 6 6 6-6" /></Icon>
+)
+const DownloadIcon = () => (
+  <Icon><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><path d="m7 10 5 5 5-5" /><path d="M12 15V3" /></Icon>
+)
+const CalendarIcon = () => (
+  <Icon size={18}><rect x="3" y="4" width="18" height="18" rx="2" /><path d="M16 2v4" /><path d="M8 2v4" /><path d="M3 10h18" /></Icon>
+)
+const MenuIcon = () => (
+  <Icon size={20}><path d="M4 7h16" /><path d="M4 12h16" /><path d="M4 17h16" /></Icon>
+)
+const CloseIcon = () => (
+  <Icon size={20}><path d="M18 6 6 18" /><path d="m6 6 12 12" /></Icon>
 )
 const MinusIcon = () => (
   <Icon size={14}><path d="M5 12h14" /></Icon>
@@ -238,7 +244,6 @@ function ChangePwModal({ onClose }) {
 /* ── Dashboard ── */
 export default function StudentDashboard({ user, onLogout }) {
   const now = useClockTime()
-  const [page, setPage]                 = useState('dashboard')
   const [filter, setFilter]             = useState('All')
   const [timeState, setTimeState]       = useState('idle')
   const [timeInAt, setTimeInAt]         = useState(null)
@@ -252,11 +257,24 @@ export default function StudentDashboard({ user, onLogout }) {
   const [hours, setHours]               = useState(user?.hoursRendered || 0)
   const [showChangePw, setShowChangePw] = useState(false)
   const [showTheme, setShowTheme]       = useState(false)
-  const [tasksExpanded, setTasksExpanded] = useState(false)
+  const [expanded, setExpanded]         = useState(null)      // null | 'tasks' | 'attendance'
   const [taskError, setTaskError]       = useState('')
-  const tasksRef    = useRef(null)
-  const backRef     = useRef(null)
-  const viewAllRef  = useRef(null)
+  const [attMonth, setAttMonth]         = useState('all')
+  const [downloading, setDownloading]   = useState(false)
+  const [attNote, setAttNote]           = useState('')
+  const [menuOpen, setMenuOpen]         = useState(false)
+  const gridRef         = useRef(null)
+  const menuRef         = useRef(null)
+  const menuBtnRef      = useRef(null)
+  const tasksRef        = useRef(null)
+  const tasksBackRef    = useRef(null)
+  const tasksViewAllRef = useRef(null)
+  const recentRef       = useRef(null)
+  const attBackRef      = useRef(null)
+  const attViewAllRef   = useRef(null)
+
+  const tasksOpen = expanded === 'tasks'
+  const attOpen   = expanded === 'attendance'
 
   const shift      = user?.shift || 'morning'
   const shiftLabel = SHIFT_LABELS[shift] || SHIFT_LABELS.morning
@@ -313,9 +331,31 @@ export default function StudentDashboard({ user, onLogout }) {
 
   const handleLogout = async () => { await logoutUser(); onLogout() }
 
-  // Expand / collapse the Tasks card (smooth morph where the browser supports it)
-  const setTasksOpen = (open) => {
-    withViewTransition(() => setTasksExpanded(open))
+  // Expand / collapse a card (smooth morph where the browser supports it).
+  // Only one card is expanded at a time.
+  const setPanel = (next) => {
+    // Freeze the Recent card's current height before Tasks expands, so it doesn't resize
+    if (expanded === null && next === 'tasks' && recentRef.current && gridRef.current) {
+      gridRef.current.style.setProperty('--sd-recent-h', `${recentRef.current.offsetHeight}px`)
+    }
+    withViewTransition(() => setExpanded(next))
+  }
+  const setTasksOpen = (open) => setPanel(open ? 'tasks' : null)
+  const setAttOpen   = (open) => setPanel(open ? 'attendance' : null)
+
+  // Download the full attendance history as Excel
+  const handleDownload = async () => {
+    setAttNote('')
+    if (!logs.length) { setAttNote('No attendance records to export yet.'); return }
+    setDownloading(true)
+    try {
+      await downloadMyExcel(user, logs)
+    } catch (err) {
+      console.error(err)
+      setAttNote('Could not create the Excel file. Check your connection and try again.')
+    } finally {
+      setDownloading(false)
+    }
   }
 
   // Status change with instant UI update and rollback if saving fails
@@ -333,27 +373,57 @@ export default function StudentDashboard({ user, onLogout }) {
   }
 
   // Keep keyboard focus sensible and scroll position sane after each toggle
-  const prevExpanded = useRef(tasksExpanded)
+  const prevExpanded = useRef(expanded)
   useLayoutEffect(() => {
-    if (prevExpanded.current === tasksExpanded) return   // ignore first load
-    prevExpanded.current = tasksExpanded
+    const prev = prevExpanded.current
+    if (prev === expanded) return   // ignore first load
+    prevExpanded.current = expanded
     const isMobile = window.matchMedia('(max-width: 900px)').matches
-    if (tasksExpanded) {
+    if (expanded) {
       if (isMobile) window.scrollTo(0, 0)
-      backRef.current?.focus({ preventScroll: true })
+      const back = expanded === 'tasks' ? tasksBackRef : attBackRef
+      back.current?.focus({ preventScroll: true })
     } else {
-      if (isMobile) tasksRef.current?.scrollIntoView({ block: 'start' })
-      viewAllRef.current?.focus({ preventScroll: true })
+      const card    = prev === 'tasks' ? tasksRef : recentRef
+      const viewAll = prev === 'tasks' ? tasksViewAllRef : attViewAllRef
+      if (isMobile) card.current?.scrollIntoView({ block: 'start' })
+      viewAll.current?.focus({ preventScroll: true })
     }
-  }, [tasksExpanded])
+  }, [expanded])
 
   // Escape closes the expanded card (unless a popup is open)
   useEffect(() => {
-    if (!tasksExpanded || showTheme || showChangePw) return
-    const onKey = (e) => { if (e.key === 'Escape') setTasksOpen(false) }
+    if (!expanded || showTheme || showChangePw || menuOpen) return
+    const onKey = (e) => { if (e.key === 'Escape') setPanel(null) }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [tasksExpanded, showTheme, showChangePw])
+  }, [expanded, showTheme, showChangePw, menuOpen])
+
+  // Phone menu: close on outside tap or Escape, arrow keys move between items
+  useEffect(() => {
+    if (!menuOpen) return
+    menuRef.current?.querySelector('[role="menuitem"]')?.focus()
+    const onPointer = (e) => { if (menuRef.current && !menuRef.current.contains(e.target)) setMenuOpen(false) }
+    const onKey = (e) => {
+      if (e.key === 'Escape') { setMenuOpen(false); menuBtnRef.current?.focus() }
+    }
+    document.addEventListener('pointerdown', onPointer)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('pointerdown', onPointer)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [menuOpen])
+
+  const onMenuKeyDown = (e) => {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
+    const items = [...menuRef.current.querySelectorAll('[role="menuitem"]')]
+    const i     = items.indexOf(document.activeElement)
+    const next  = e.key === 'ArrowDown' ? (i + 1) % items.length : (i - 1 + items.length) % items.length
+    items[next].focus()
+    e.preventDefault()
+  }
+  const runMenuAction = (fn) => { setMenuOpen(false); fn() }
 
   // Overtime indicator — timed in and past shift end time
   const isOvertime = (() => {
@@ -365,8 +435,6 @@ export default function StudentDashboard({ user, onLogout }) {
     return n.getHours() > eh || (n.getHours() === eh && n.getMinutes() >= em)
   })()
 
-  if (page === 'attendance') return <AttendancePage uid={user?.uid} user={user} onBack={() => setPage('dashboard')} />
-
   /* ── Derived display values ── */
   const todayLog     = logs.find(l => l.date === getActiveShiftDate(shift))
   const timeInShown  = todayLog?.timeIn?.toDate  ? formatLogTime(todayLog.timeIn.toDate())  : (timeInAt ? formatLogTime(timeInAt) : '—')
@@ -374,6 +442,9 @@ export default function StudentDashboard({ user, onLogout }) {
   const statusText   = isOvertime
     ? 'On overtime'
     : { idle: 'Not clocked in', 'timed-in': 'Clocked in', 'timed-out': 'Clocked out' }[timeState]
+
+  const hoursText = formatHours(Math.round(hours * 60))
+  const hoursPct  = user?.hoursRequired ? Math.min(100, (hours / user.hoursRequired) * 100) : 0
 
   const filteredTasks = tasks.filter(t => filter === 'All' || STATUS_LABELS[t.status] === filter)
   const remaining     = tasks.filter(t => t.status !== 'done').length
@@ -384,6 +455,9 @@ export default function StudentDashboard({ user, onLogout }) {
     done:       tasks.filter(t => t.status === 'done').length,
   }
   const recent        = logs.slice(0, 4)
+  const availableMonths = getAvailableMonths(logs)
+  const attLogs         = attMonth === 'all' ? logs : logs.filter(l => l.date?.startsWith(attMonth))
+  const attMinutes      = sumMinutes(attLogs)
 
   let action
   if (timeState === 'idle') {
@@ -399,7 +473,7 @@ export default function StudentDashboard({ user, onLogout }) {
       </button>
     )
   } else {
-    action = <button type="button" className="sd-btn" disabled>Done for today</button>
+    action = <button type="button" className="sd-btn sd-btn--done" disabled><CheckCircleIcon /> Done for today</button>
   }
 
   return (
@@ -430,18 +504,51 @@ export default function StudentDashboard({ user, onLogout }) {
                   <MoonIcon /><span className="sd-tool-label">Theme Choice</span>
                 </button>
               </div>
+              <div className="sd-menu" ref={menuRef}>
+                <button
+                  ref={menuBtnRef} type="button" className="sd-menu-btn"
+                  aria-haspopup="menu" aria-expanded={menuOpen}
+                  aria-label={menuOpen ? 'Close menu' : 'Open menu'}
+                  onClick={() => setMenuOpen(o => !o)}
+                >
+                  {menuOpen ? <CloseIcon /> : <MenuIcon />}
+                </button>
+                {menuOpen && (
+                  <div className="sd-menu-panel" role="menu" onKeyDown={onMenuKeyDown}>
+                    <button type="button" role="menuitem" className="sd-menu-item" onClick={() => runMenuAction(handleLogout)}>
+                      <LogoutIcon /> Logout
+                    </button>
+                    <button type="button" role="menuitem" className="sd-menu-item" onClick={() => runMenuAction(() => setShowChangePw(true))}>
+                      <LockIcon /> Change Password
+                    </button>
+                    <button type="button" role="menuitem" className="sd-menu-item" onClick={() => runMenuAction(() => setShowTheme(true))}>
+                      <MoonIcon /> Theme Choice
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
           </header>
 
-          <div className={`sd-grid ${tasksExpanded ? 'is-expanded' : ''}`}>
+          <div ref={gridRef} className={`sd-grid ${tasksOpen ? 'is-tasks' : ''} ${attOpen ? 'is-att' : ''}`}>
 
             {/* ── Total hours ── */}
             <section className="sd-card sd-card--navy sd-hours" aria-label="Total hours rendered">
               <h2 className="sd-label">Total Hours Rendered</h2>
-              <div className="sd-hours-number">{Math.floor(hours)}</div>
-              <div className="sd-hours-foot">
-                <span>{user?.hoursRequired ? `of ${user.hoursRequired} required` : ''}</span>
-                <span className="sd-hours-unit">Hrs</span>
+              <div className={`sd-hours-number ${hoursText.length > 5 ? 'is-long' : ''}`}>{hoursText}</div>
+              <div className="sd-hours-bottom">
+                {user?.hoursRequired ? (
+                  <div
+                    className="sd-progress" role="progressbar" aria-label="Hours progress"
+                    aria-valuemin={0} aria-valuemax={user.hoursRequired} aria-valuenow={Math.round(hours)}
+                  >
+                    <span style={{ width: `${hoursPct}%` }} />
+                  </div>
+                ) : null}
+                <div className="sd-hours-foot">
+                  <span>{user?.hoursRequired ? `of ${user.hoursRequired} required` : ''}</span>
+                  <span className="sd-hours-unit">Hrs</span>
+                </div>
               </div>
             </section>
 
@@ -478,52 +585,141 @@ export default function StudentDashboard({ user, onLogout }) {
               </div>
             </section>
 
-            {/* ── Recent attendance ── */}
-            <section className="sd-card sd-card--navy sd-recent" aria-label="Recent attendance">
-              <div className="sd-card-head">
-                <h2 className="sd-label">Recent Attendance</h2>
-                <button type="button" className="sd-btn sd-btn--light sd-btn--sm" onClick={() => setPage('attendance')}>
-                  View all <ArrowRightIcon />
-                </button>
-              </div>
-
-              <div className="sd-recent-list">
-                {logsLoading ? (
-                  <div className="sd-recent-row"><div className="sd-recent-title">Loading…</div></div>
-                ) : recent.length === 0 ? (
-                  <div className="sd-recent-row">
-                    <div>
-                      <div className="sd-recent-title">No attendance records yet</div>
-                      <div className="sd-recent-sub">{shiftLabel}</div>
+            {/* ── Recent attendance (expands to the right over the Tasks card) ── */}
+            <section
+              ref={recentRef}
+              className={`sd-card sd-card--navy sd-recent ${attOpen ? 'is-expanded' : ''}`}
+              aria-label="Recent attendance"
+            >
+              {attOpen ? (
+                <>
+                  <div className="sd-att-top">
+                    <div className="sd-att-top-left">
+                      <button ref={attBackRef} type="button" className="sd-btn sd-btn--ghost sd-btn--sm" onClick={() => setAttOpen(false)}>
+                        <ArrowLeftIcon /> Back
+                      </button>
+                      <h2 className="sd-label">Recent Attendance</h2>
                     </div>
-                    <span className="sd-dash" aria-hidden="true"><MinusIcon /></span>
+                    <button
+                      type="button" className="sd-btn sd-btn--ghost sd-btn--sm"
+                      onClick={handleDownload} disabled={downloading || logsLoading}
+                    >
+                      <DownloadIcon /> {downloading ? 'Preparing…' : 'Download Excel'}
+                    </button>
                   </div>
-                ) : (
-                  recent.map((log, i) => {
-                    const f = formatLog(log)
-                    return (
-                      <div className="sd-recent-row" key={log.id || i}>
-                        <div>
-                          <div className="sd-recent-title">{f.date}</div>
-                          <div className="sd-recent-sub">{f.timeIn} – {f.timeOut}</div>
+
+                  {attNote && <div className="sd-alert sd-alert--navy" role="alert">{attNote}</div>}
+
+                  <div className="sd-att-stats">
+                    <div className="sd-att-stat">
+                      <span className="sd-att-stat-label">Total hours</span>
+                      <span className="sd-att-stat-value">{formatHours(attMinutes)}</span>
+                      <span className="sd-att-stat-unit">Hrs</span>
+                    </div>
+                    <div className="sd-att-stat">
+                      <span className="sd-att-stat-label">Days present</span>
+                      <span className="sd-att-stat-value">{attLogs.length}</span>
+                      <span className="sd-att-stat-unit">Days</span>
+                    </div>
+                    <div className="sd-att-stat sd-att-stat--filter">
+                      <label className="sd-att-stat-label" htmlFor="sd-att-month">Filter</label>
+                      <span className="sd-att-select-wrap">
+                        <select
+                          id="sd-att-month" className="sd-att-select"
+                          value={attMonth} onChange={e => setAttMonth(e.target.value)}
+                        >
+                          <option value="all">All time</option>
+                          {availableMonths.map(m => <option key={m} value={m}>{monthLabel(m)}</option>)}
+                        </select>
+                        <span className="sd-att-chev"><ChevronDownIcon /></span>
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="sd-att-table">
+                    <div className="sd-att-row sd-att-row--head">
+                      <span>Date</span><span>Time in</span><span>Time out</span><span>Duration</span>
+                    </div>
+                    <div className="sd-att-rows">
+                      {logsLoading ? (
+                        <div className="sd-att-empty">Loading…</div>
+                      ) : attLogs.length === 0 ? (
+                        <div className="sd-att-empty">
+                          <span className="sd-att-empty-icon"><CalendarIcon /></span>
+                          <strong>{logs.length === 0 ? 'No attendance records yet' : 'No records for this period'}</strong>
+                          <span>
+                            {logs.length === 0
+                              ? 'Attendance history will appear here once time-in and time-out records are logged.'
+                              : 'Try a different filter.'}
+                          </span>
                         </div>
-                        <span className="sd-chip">{f.duration}</span>
+                      ) : (
+                        attLogs.map((log, i) => {
+                          const f = formatLog(log)
+                          return (
+                            <div className="sd-att-row" key={log.id || i}>
+                              <span className="sd-att-date">{f.date}</span>
+                              <span className="sd-att-in"><span className="sd-att-mlabel">In</span>{f.timeIn}</span>
+                              <span className="sd-att-out"><span className="sd-att-mlabel">Out</span>{f.timeOut}</span>
+                              <span className="sd-att-dur"><span className="sd-chip">{f.duration}</span></span>
+                            </div>
+                          )
+                        })
+                      )}
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="sd-card-head">
+                    <h2 className="sd-label">Recent Attendance</h2>
+                    <button
+                      ref={attViewAllRef} type="button" className="sd-btn sd-btn--light sd-btn--sm"
+                      aria-expanded="false" onClick={() => setAttOpen(true)}
+                    >
+                      View all <ArrowRightIcon />
+                    </button>
+                  </div>
+
+                  <div className="sd-recent-list">
+                    {logsLoading ? (
+                      <div className="sd-recent-row"><div className="sd-recent-title">Loading…</div></div>
+                    ) : recent.length === 0 ? (
+                      <div className="sd-recent-row">
+                        <div>
+                          <div className="sd-recent-title">No attendance records yet</div>
+                          <div className="sd-recent-sub">{shiftLabel}</div>
+                        </div>
+                        <span className="sd-dash" aria-hidden="true"><MinusIcon /></span>
                       </div>
-                    )
-                  })
-                )}
-              </div>
+                    ) : (
+                      recent.map((log, i) => {
+                        const f = formatLog(log)
+                        return (
+                          <div className="sd-recent-row" key={log.id || i}>
+                            <div>
+                              <div className="sd-recent-title">{f.date}</div>
+                              <div className="sd-recent-sub">{f.timeIn} – {f.timeOut}</div>
+                            </div>
+                            <span className="sd-chip">{f.duration}</span>
+                          </div>
+                        )
+                      })
+                    )}
+                  </div>
+                </>
+              )}
             </section>
 
             {/* ── Tasks (expands over the Time In / Out card) ── */}
             <section
               ref={tasksRef}
-              className={`sd-card sd-card--outline sd-tasks ${tasksExpanded ? 'is-expanded' : ''}`}
+              className={`sd-card sd-card--outline sd-tasks ${tasksOpen ? 'is-expanded' : ''}`}
               aria-label="Tasks and activities"
             >
-              {tasksExpanded ? (
+              {tasksOpen ? (
                 <div className="sd-tasks-top">
-                  <button ref={backRef} type="button" className="sd-btn sd-btn--sm" onClick={() => setTasksOpen(false)}>
+                  <button ref={tasksBackRef} type="button" className="sd-btn sd-btn--sm" onClick={() => setTasksOpen(false)}>
                     <ArrowLeftIcon /> Back
                   </button>
                   <h2 className="sd-card-title">Task &amp; Activities</h2>
@@ -535,7 +731,7 @@ export default function StudentDashboard({ user, onLogout }) {
                     <p className="sd-card-sub">{remaining} remaining</p>
                   </div>
                   <button
-                    ref={viewAllRef} type="button" className="sd-btn sd-btn--sm"
+                    ref={tasksViewAllRef} type="button" className="sd-btn sd-btn--sm"
                     aria-expanded="false" onClick={() => setTasksOpen(true)}
                   >
                     View all <ArrowRightIcon />
@@ -556,7 +752,7 @@ export default function StudentDashboard({ user, onLogout }) {
                 ))}
               </div>
 
-              {tasksExpanded && (
+              {tasksOpen && (
                 <div className="sd-stats">
                   {[
                     ['Total Tasks', counts.total],
@@ -579,7 +775,7 @@ export default function StudentDashboard({ user, onLogout }) {
                   <div className="sd-empty">Loading tasks…</div>
                 ) : filteredTasks.length === 0 ? (
                   <div className="sd-empty">No tasks in this category.</div>
-                ) : tasksExpanded ? (
+                ): tasksOpen ? (
                   filteredTasks.map(task => (
                     <FullTaskRow key={task.id} task={task} uid={user?.uid} onStatusChange={handleStatusChange} />
                   ))
