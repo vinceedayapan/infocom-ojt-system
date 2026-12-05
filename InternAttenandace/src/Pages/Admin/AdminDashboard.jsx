@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import './AdminDashboard.css'
 import ThemePicker from '../../components/ThemePicker'
 import {
@@ -6,19 +6,20 @@ import {
   getAllTasks, assignTask, assignGroupTask, deleteTask,
   getAttendanceLogs, getTodayAttendance, logoutUser, changePassword, resetInternPassword,
   getShiftSettings, saveShiftSettings, editAttendanceRecord,
-  getAllAttendanceInRange
+  getAllAttendanceInRange, updateInternShift
 } from '../../firebase'
 
 // ── Helpers ──
 function getInitials(name) {
   return name?.split(' ').map(n => n[0]).join('').slice(0, 2).toUpperCase() || '??'
 }
+// Avatar colors now come from the CSS (mint tile); kept so existing calls still work
 function avatarStyle() {
-  return {
-    background: 'color-mix(in srgb, var(--accent) 15%, transparent)',
-    border: '1.5px solid color-mix(in srgb, var(--accent) 35%, transparent)',
-    color: 'var(--accent)',
-  }
+  return {}
+}
+// Decimal hours, e.g. 0.2333 -> "0.23" (so a 14-minute shift doesn't show as 0)
+function formatHoursValue(hours) {
+  return String(Number((hours || 0).toFixed(2)))
 }
 function getAvailableMonths(logs) {
   const months = [...new Set(logs.map(l => l.date?.slice(0, 7)).filter(Boolean))]
@@ -46,6 +47,36 @@ function to12Hour(time24) {
   const h12 = h % 12 || 12
   return `${h12}:${m.toString().padStart(2, '0')} ${ampm}`
 }
+
+// ── Icons ──
+function Icon({ size = 16, children }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {children}
+    </svg>
+  )
+}
+const CapIcon = () => (<Icon size={22}><path d="M22 10 12 5 2 10l10 5 10-5Z" /><path d="M6 12v5c0 1.2 2.7 3 6 3s6-1.8 6-3v-5" /><path d="M22 10v6" /></Icon>)
+const LockIcon = () => (<Icon><rect x="4" y="11" width="16" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></Icon>)
+const MoonIcon = () => (<Icon><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" /></Icon>)
+const LogoutIcon = () => (<Icon><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" /><path d="m16 17 5-5-5-5" /><path d="M21 12H9" /></Icon>)
+const MenuIcon = () => (<Icon size={20}><path d="M4 7h16" /><path d="M4 12h16" /><path d="M4 17h16" /></Icon>)
+const CloseIcon = () => (<Icon size={20}><path d="M18 6 6 18" /><path d="m6 6 12 12" /></Icon>)
+const UsersIcon = () => (<Icon size={18}><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" /><path d="M22 21v-2a4 4 0 0 0-3-3.87" /><path d="M16 3.13a4 4 0 0 1 0 7.75" /></Icon>)
+const ClockIcon = () => (<Icon size={15}><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></Icon>)
+const ClockIconLg = () => (<Icon size={18}><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></Icon>)
+const ClipboardIcon = () => (<Icon size={18}><rect x="8" y="2" width="8" height="4" rx="1" /><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" /><path d="M9 12h6" /><path d="M9 16h4" /></Icon>)
+const RefreshIcon = () => (<Icon size={14}><path d="M21 12a9 9 0 1 1-3-6.7" /><path d="M21 3v6h-6" /></Icon>)
+const CalendarCheckIcon = () => (<Icon size={15}><rect x="3" y="4" width="18" height="18" rx="2" /><path d="M16 2v4" /><path d="M8 2v4" /><path d="M3 10h18" /><path d="m9 16 2 2 4-4" /></Icon>)
+const CalendarClockIcon = () => (<Icon size={15}><path d="M21 7.5V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3.5" /><path d="M16 2v4" /><path d="M8 2v4" /><path d="M3 10h5" /><circle cx="17.5" cy="17.5" r="4.5" /><path d="M17.5 15.5v2l1 1" /></Icon>)
+const SunriseIcon = () => (<Icon size={14}><path d="M12 2v4" /><path d="m4.93 10.93 1.41 1.41" /><path d="M2 18h2" /><path d="M20 18h2" /><path d="m19.07 10.93-1.41 1.41" /><path d="M22 22H2" /><path d="M16 18a4 4 0 0 0-8 0" /></Icon>)
+const SunIcon = () => (<Icon size={14}><circle cx="12" cy="12" r="4" /><path d="M12 2v2" /><path d="M12 20v2" /><path d="m4.93 4.93 1.41 1.41" /><path d="m17.66 17.66 1.41 1.41" /><path d="M2 12h2" /><path d="M20 12h2" /><path d="m6.34 17.66-1.41 1.41" /><path d="m19.07 4.93-1.41 1.41" /></Icon>)
+const PlusIcon = () => (<Icon><path d="M12 5v14" /><path d="M5 12h14" /></Icon>)
+const KeyIcon = () => (<Icon size={14}><circle cx="7.5" cy="15.5" r="4.5" /><path d="m11 12 9-9" /><path d="m16 7 3 3" /></Icon>)
+const XIcon = () => (<Icon size={14}><path d="M18 6 6 18" /><path d="m6 6 12 12" /></Icon>)
+
+const INTERN_COLS = '2.2fr 1.5fr 1fr 1fr'
 
 // ── Confirm Delete Modal ──
 function ConfirmModal({ name, onConfirm, onCancel }) {
@@ -719,6 +750,52 @@ function EditAttendanceModal({ log, onSave, onCancel }) {
 }
 
 // ── Settings Tab ──
+function EditScheduleModal({ intern, shiftSettings, onSave, onCancel }) {
+  const [shift, setShift] = useState(intern.shift || 'morning')
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+
+  const label = (key) => {
+    const sc = shiftSettings[key]
+    return `${sc.label} (${to12Hour(sc.start)} – ${to12Hour(sc.end)})`
+  }
+
+  const handleSave = async () => {
+    setLoading(true); setError('')
+    try {
+      await onSave(shift)
+    } catch (err) {
+      console.error(err)
+      setError('Could not update the schedule. Please try again.')
+      setLoading(false)
+    }
+  }
+
+  return (
+    <div className="modal-overlay"><div className="modal">
+      <div className="modal-title">Edit Schedule</div>
+      <div className="modal-sub">Choose a shift for <strong>{intern.name}</strong>.</div>
+      <div className="modal-form">
+        <div className="modal-field">
+          <label>Shift</label>
+          <select value={shift} onChange={e => setShift(e.target.value)}>
+            <option value="morning">{label('morning')}</option>
+            <option value="mid">{label('mid')}</option>
+            <option value="gy">{label('gy')}</option>
+          </select>
+        </div>
+        {error && <div className="modal-error" role="alert">{error}</div>}
+        <div className="modal-actions">
+          <button type="button" className="btn-modal-cancel" onClick={onCancel}>Cancel</button>
+          <button type="button" className="btn-modal-confirm" onClick={handleSave} disabled={loading || shift === intern.shift}>
+            {loading ? 'Saving…' : 'Save'}
+          </button>
+        </div>
+      </div>
+    </div></div>
+  )
+}
+
 function SettingsTab({ shiftSettings, onSave }) {
   const [settings, setSettings] = useState(JSON.parse(JSON.stringify(shiftSettings)))
   const [saved, setSaved] = useState(false)
@@ -940,6 +1017,9 @@ export default function AdminDashboard({ user, onLogout }) {
   const [modal, setModal] = useState(null)
   const [showTheme, setShowTheme] = useState(false)
   const [showChangePw, setShowChangePw] = useState(false)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const menuRef = useRef(null)
+  const menuBtnRef = useRef(null)
   const [resetPasswordIntern, setResetPasswordIntern] = useState(null)
   const [selectedIntern, setSelectedIntern] = useState(null)
   const [selectedTask, setSelectedTask] = useState(null)
@@ -1035,6 +1115,38 @@ export default function AdminDashboard({ user, onLogout }) {
 
   const handleLogout = async () => { await logoutUser(); onLogout() }
 
+  const handleChangeShift = async (shift) => {
+    const target = selectedIntern
+    await updateInternShift(target.uid, shift)
+    setInterns(prev => prev.map(i => i.uid === target.uid ? { ...i, shift } : i))
+    setSelectedIntern({ ...target, shift })
+    setModal(null)
+  }
+
+  // Phone menu: close on outside tap or Escape, arrow keys move between items
+  useEffect(() => {
+    if (!menuOpen) return
+    menuRef.current?.querySelector('[role="menuitem"]')?.focus()
+    const onPointer = (e) => { if (menuRef.current && !menuRef.current.contains(e.target)) setMenuOpen(false) }
+    const onKey = (e) => { if (e.key === 'Escape') { setMenuOpen(false); menuBtnRef.current?.focus() } }
+    document.addEventListener('pointerdown', onPointer)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('pointerdown', onPointer)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [menuOpen])
+
+  const onMenuKeyDown = (e) => {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
+    const items = [...menuRef.current.querySelectorAll('[role="menuitem"]')]
+    const i = items.indexOf(document.activeElement)
+    const next = e.key === 'ArrowDown' ? (i + 1) % items.length : (i - 1 + items.length) % items.length
+    items[next].focus()
+    e.preventDefault()
+  }
+  const runMenuAction = (fn) => { setMenuOpen(false); fn() }
+
   const presentCount = todayAttendance.filter(a => a.timeIn && !a.timeOut && interns.find(i => i.uid === a.uid)).length
   const soloTasks = tasks.filter(t => t.type !== 'group')
   const groupTasks = tasks.filter(t => t.type === 'group')
@@ -1060,43 +1172,83 @@ export default function AdminDashboard({ user, onLogout }) {
       {modal === 'download-excel-intern' && viewingAttendance && (
         <DownloadInternExcelModal intern={viewingAttendance} logs={attendanceLogs} onCancel={() => setModal(null)} />
       )}
+      {modal === 'edit-schedule' && selectedIntern && (
+        <EditScheduleModal intern={selectedIntern} shiftSettings={shiftSettings} onSave={handleChangeShift} onCancel={() => setModal(null)} />
+      )}
       {showTheme && <ThemePicker onClose={() => setShowTheme(false)} />}
       {showChangePw && <AdminChangePwModal onClose={() => setShowChangePw(false)} />}
       {resetPasswordIntern && <ResetInternPasswordModal intern={resetPasswordIntern} onClose={() => setResetPasswordIntern(null)} />}
 
-      <header className="admin-topbar">
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-          <div className="admin-topbar-logo">OJT<span>racker</span></div>
-          <span className="admin-role-badge">Admin</span>
-        </div>
-        <div className="admin-topbar-right">
-          <span className="admin-topbar-user">{user?.name || 'Admin'}</span>
-          <button className="btn-text" onClick={() => setShowChangePw(true)}>Password</button>
-          <button className="btn-text" onClick={() => setShowTheme(true)}>Theme</button>
-          <button className="btn-logout" onClick={handleLogout}>Log out</button>
-        </div>
-      </header>
-
       <div className="admin-body">
-        {/* Metrics ledger strip */}
-        <div className="admin-metrics">
-          <div className="admin-metric">
-            <div className="admin-metric-value">{interns.length}</div>
-            <div className="admin-metric-label">Total interns</div>
+        {/* Header */}
+        <header className="ad-head">
+          <div className="ad-brand">
+            <span className="ad-brand-mark"><CapIcon /></span>
+            <span className="ad-brand-name">OJTracker</span>
+            <span className="ad-brand-sep" aria-hidden="true" />
+            <span className="ad-brand-tag">Admin portal</span>
           </div>
 
-          {/* Present Now — hoverable */}
-          <div className="admin-metric present-now-card">
-            <div className="admin-metric-value accent-present">
-              {presentCount}
-              <button
-                className="present-refresh-btn"
-                onClick={async (e) => { e.stopPropagation(); setTodayAttendance(await getTodayAttendance()) }}
-                title="Refresh"
-              >↺</button>
+          <div className="ad-hello">
+            <div className="ad-hello-text">
+              <p className="ad-welcome">Welcome!</p>
+              <h1 className="ad-name">{user?.name || 'Admin'}</h1>
+              <p className="ad-role">OJT Administrator</p>
             </div>
-            <div className="admin-metric-label">Present now</div>
-            {/* Tooltip */}
+
+            <div className="ad-toolbar" role="toolbar" aria-label="Account actions">
+              <button type="button" className="ad-tool" onClick={() => setShowChangePw(true)}><LockIcon /> Password</button>
+              <span className="ad-tool-sep" aria-hidden="true" />
+              <button type="button" className="ad-tool" onClick={() => setShowTheme(true)}><MoonIcon /> Theme</button>
+              <span className="ad-tool-sep" aria-hidden="true" />
+              <button type="button" className="ad-tool" onClick={handleLogout}><LogoutIcon /> Logout</button>
+            </div>
+
+            <div className="ad-menu" ref={menuRef}>
+              <button
+                ref={menuBtnRef} type="button" className="ad-menu-btn"
+                aria-haspopup="menu" aria-expanded={menuOpen}
+                aria-label={menuOpen ? 'Close menu' : 'Open menu'}
+                onClick={() => setMenuOpen(o => !o)}
+              >
+                {menuOpen ? <CloseIcon /> : <MenuIcon />}
+              </button>
+              {menuOpen && (
+                <div className="ad-menu-panel" role="menu" onKeyDown={onMenuKeyDown}>
+                  <button type="button" role="menuitem" className="ad-menu-item" onClick={() => runMenuAction(() => setShowChangePw(true))}><LockIcon /> Password</button>
+                  <button type="button" role="menuitem" className="ad-menu-item" onClick={() => runMenuAction(() => setShowTheme(true))}><MoonIcon /> Theme</button>
+                  <button type="button" role="menuitem" className="ad-menu-item" onClick={() => runMenuAction(handleLogout)}><LogoutIcon /> Logout</button>
+                </div>
+              )}
+            </div>
+          </div>
+        </header>
+
+        {/* Metrics */}
+        <div className="ad-metrics">
+          <div className="ad-metric ad-metric--navy">
+            <div className="ad-metric-top">
+              <span className="ad-metric-label">Total interns</span>
+              <span className="ad-metric-icon"><UsersIcon /></span>
+            </div>
+            <div className="ad-metric-value">{interns.length}</div>
+            <div className="ad-metric-desc">Interns in your workspace</div>
+          </div>
+
+          {/* Present Now — hover shows who is in */}
+          <div className="ad-metric present-now-card">
+            <div className="ad-metric-top">
+              <span className="ad-metric-label">Present now</span>
+              <span className="ad-metric-icon"><ClockIconLg /></span>
+            </div>
+            <div className="ad-metric-value">{presentCount}</div>
+            <div className="ad-metric-desc">Interns currently clocked in</div>
+            <button
+              type="button" className="present-refresh-btn" title="Refresh" aria-label="Refresh present count"
+              onClick={async (e) => { e.stopPropagation(); setTodayAttendance(await getTodayAttendance()) }}
+            >
+              <RefreshIcon />
+            </button>
             <div className="present-tooltip">
               <div className="present-tooltip-title">Currently in office</div>
               {presentCount === 0 ? (
@@ -1123,18 +1275,35 @@ export default function AdminDashboard({ user, onLogout }) {
             </div>
           </div>
 
-          <div className="admin-metric">
-            <div className="admin-metric-value">{tasks.filter(t => t.status !== 'done').length}</div>
-            <div className="admin-metric-label">Active tasks</div>
+          <div className="ad-metric">
+            <div className="ad-metric-top">
+              <span className="ad-metric-label">Active tasks</span>
+              <span className="ad-metric-icon"><ClipboardIcon /></span>
+            </div>
+            <div className="ad-metric-value">{tasks.filter(t => t.status !== 'done').length}</div>
+            <div className="ad-metric-desc">Tasks to keep on your radar</div>
           </div>
         </div>
 
-        {/* Main Tabs */}
-        <div className="admin-tabs">
-          {[['interns', 'Interns'], ['tasks', 'Tasks'], ['attendance', 'Attendance'], ['settings', 'Schedule']].map(([key, label]) => (
-            <button key={key} className={`admin-tab ${tab === key ? 'active' : ''}`}
-              onClick={() => { setTab(key); setViewingAttendance(null) }}>{label}</button>
-          ))}
+        {/* Tabs */}
+        <div className="ad-tabs-row">
+          <div className="ad-tabs" role="tablist">
+            {[
+              ['interns', 'Interns', <UsersIcon />],
+              ['tasks', 'Tasks', <ClipboardIcon />],
+              ['attendance', 'Attendance', <CalendarCheckIcon />],
+              ['settings', 'Schedule', <CalendarClockIcon />],
+            ].map(([key, label, icon]) => (
+              <button
+                key={key} type="button" role="tab" aria-selected={tab === key}
+                className={`ad-tab ${tab === key ? 'active' : ''}`}
+                onClick={() => { setTab(key); setViewingAttendance(null) }}
+              >
+                {icon} {label}
+              </button>
+            ))}
+          </div>
+          <span className="ad-tabs-hint">Manage your OJT workspace</span>
         </div>
 
         {loadingData ? (
@@ -1142,58 +1311,78 @@ export default function AdminDashboard({ user, onLogout }) {
         ) : (
           <>
             {/* ── INTERNS TAB ── */}
-            {tab === 'interns' && (
-              <div className="admin-card">
-                <div className="admin-card-header">
-                  <div className="admin-card-title">All Interns</div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-                    {/* Shift filter */}
-                    <div className="task-subtabs">
-                      {[['all', 'All'], ['morning', '🌅 Morning'], ['mid', '🌤️ Mid'], ['gy', '🌙 GY']].map(([val, label]) => (
-                        <button
-                          key={val}
-                          className={`task-subtab ${internShiftFilter === val ? 'active' : ''}`}
-                          onClick={() => setInternShiftFilter(val)}
-                        >
-                          {label}
-                          <span className="subtab-count">
-                            {val === 'all' ? interns.length : interns.filter(i => i.shift === val).length}
-                          </span>
-                        </button>
-                      ))}
+            {tab === 'interns' && (() => {
+              const shiftOrder = { morning: 0, mid: 1, gy: 2 }
+              const shown = interns
+                .filter(intern => internShiftFilter === 'all' || intern.shift === internShiftFilter)
+                .sort((a, b) => {
+                  const sd = (shiftOrder[a.shift] ?? 3) - (shiftOrder[b.shift] ?? 3)
+                  if (sd !== 0) return sd
+                  return (a.name || '').localeCompare(b.name || '')
+                })
+              const hasSelection = !!selectedIntern
+              const toggleSelect = (intern) => setSelectedIntern(selectedIntern?.uid === intern.uid ? null : intern)
+
+              return (
+                <div className="admin-card">
+                  <div className="admin-card-header">
+                    <div>
+                      <div className="admin-card-title">All Interns</div>
+                      <div className="admin-card-sub">Schedules, training hours and tasks in one place.</div>
                     </div>
-                    <button className="btn-add" onClick={() => setModal('add')}>+ Add Intern</button>
+                    <div className="admin-card-tools">
+                      {/* Shift filter */}
+                      <div className="task-subtabs" role="group" aria-label="Filter by shift">
+                        {[['all', 'All', null], ['morning', 'Morning', SunriseIcon], ['mid', 'Mid', SunIcon], ['gy', 'GY', MoonIcon]].map(([val, label, ShiftIcon]) => (
+                          <button
+                            key={val} type="button"
+                            className={`task-subtab ${internShiftFilter === val ? 'active' : ''}`}
+                            aria-pressed={internShiftFilter === val}
+                            onClick={() => { setInternShiftFilter(val); setSelectedIntern(null) }}
+                          >
+                            {ShiftIcon && <ShiftIcon />}
+                            {label}
+                            <span className="subtab-count">
+                              {val === 'all' ? interns.length : interns.filter(i => i.shift === val).length}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                      <button type="button" className="btn-add" onClick={() => setModal('add')}><PlusIcon /> Add Intern</button>
+                    </div>
                   </div>
-                </div>
-                <div className="intern-table-header" style={{ gridTemplateColumns: '2fr 1.4fr 1fr 1fr 1fr' }}>
-                  <div className="intern-th">Intern</div>
-                  <div className="intern-th">Schedule</div>
-                  <div className="intern-th">Hours Rendered</div>
-                  <div className="intern-th">Tasks</div>
-                  <div className="intern-th">Actions</div>
-                </div>
-                <div className="intern-rows">
-                  {interns.filter(intern => internShiftFilter === 'all' || intern.shift === internShiftFilter).length === 0 && internShiftFilter !== 'all' && (
-                    <div style={{ padding: '48px 24px', textAlign: 'center', color: 'var(--muted)', fontSize: '0.8rem' }}>
-                      No interns on {internShiftFilter} shift.
-                    </div>
-                  )}
-                  {interns
-                    .filter(intern => internShiftFilter === 'all' || intern.shift === internShiftFilter)
-                    .sort((a, b) => {
-                      const shiftOrder = { morning: 0, mid: 1, gy: 2 }
-                      const sd = (shiftOrder[a.shift] ?? 3) - (shiftOrder[b.shift] ?? 3)
-                      if (sd !== 0) return sd
-                      return (a.name || '').localeCompare(b.name || '')
-                    })
-                    .map(intern => {
+
+                  <div className="intern-table-header" style={{ gridTemplateColumns: INTERN_COLS }}>
+                    <div className="intern-th">Intern</div>
+                    <div className="intern-th">Schedule</div>
+                    <div className="intern-th">Hours Rendered</div>
+                    <div className="intern-th">Tasks</div>
+                  </div>
+
+                  <div className="intern-rows">
+                    {shown.length === 0 && (
+                      <div className="empty-state">
+                        {internShiftFilter === 'all'
+                          ? 'No interns yet. Add your first intern to get started.'
+                          : `No interns on the ${shiftSettings[internShiftFilter]?.label || internShiftFilter} shift.`}
+                      </div>
+                    )}
+                    {shown.map(intern => {
                       const internTasks = tasks.filter(t =>
                         (t.type !== 'group' && t.internUid === intern.uid) ||
                         (t.type === 'group' && t.memberUids?.includes(intern.uid))
                       )
                       const done = internTasks.filter(t => t.status === 'done').length
+                      const isSelected = selectedIntern?.uid === intern.uid
                       return (
-                        <div className="intern-row" key={intern.uid} style={{ gridTemplateColumns: '2fr 1.4fr 1fr 1fr 1fr' }}>
+                        <div
+                          className={`intern-row is-selectable ${isSelected ? 'is-selected' : ''}`}
+                          key={intern.uid}
+                          role="button" tabIndex={0} aria-pressed={isSelected}
+                          style={{ gridTemplateColumns: INTERN_COLS }}
+                          onClick={() => toggleSelect(intern)}
+                          onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleSelect(intern) } }}
+                        >
                           <div className="intern-name-cell">
                             <div className="intern-avatar" style={avatarStyle(intern.avatarColor)}>{getInitials(intern.name)}</div>
                             <div>
@@ -1201,24 +1390,51 @@ export default function AdminDashboard({ user, onLogout }) {
                               <div className="intern-email">{intern.email}</div>
                             </div>
                           </div>
-                          <div>
+                          <div data-label="Schedule">
                             <span className="intern-schedule-badge">
-                              🕐 {to12Hour(shiftSettings[intern.shift]?.start || '07:00')} – {to12Hour(shiftSettings[intern.shift]?.end || '15:00')}
+                              <ClockIcon /> {to12Hour(shiftSettings[intern.shift]?.start || '07:00')} – {to12Hour(shiftSettings[intern.shift]?.end || '15:00')}
                             </span>
                           </div>
-                          <div className="intern-td">{Math.floor(intern.hoursRendered || 0)} hrs</div>
-                          <div className="intern-td">{done}/{internTasks.length} done</div>
-                          <div className="intern-actions">
-                            <button className="btn-icon" onClick={() => { setViewingAttendance(intern); setTab('attendance') }}>◷ Attendance</button>
-                            <button className="btn-icon" title="Reset Password" onClick={() => setResetPasswordIntern(intern)}>🔑</button>
-                            <button className="btn-icon danger" onClick={() => { setSelectedIntern(intern); setModal('confirm-remove') }}>✕</button>
-                          </div>
+                          <div className="intern-td" data-label="Hours rendered"><strong>{formatHoursValue(intern.hoursRendered)}</strong> hrs</div>
+                          <div className="intern-td" data-label="Tasks"><strong>{done}/{internTasks.length}</strong> done</div>
                         </div>
                       )
                     })}
+                  </div>
+
+                  <div className="intern-footer">
+                    <span className="intern-footer-text">
+                      {hasSelection
+                        ? <><strong>{selectedIntern.name}</strong> selected</>
+                        : <>
+                            {internShiftFilter === 'all'
+                              ? `Showing all ${interns.length} intern${interns.length === 1 ? '' : 's'}`
+                              : `Showing ${shown.length} of ${interns.length} interns`}
+                            {shown.length > 0 && ' · Select a row to manage'}
+                          </>}
+                    </span>
+                    <div className="intern-footer-actions">
+                      <button type="button" className="footer-action" disabled={!hasSelection}
+                        onClick={() => { setViewingAttendance(selectedIntern); setTab('attendance') }}>
+                        <CalendarCheckIcon /> Attendance
+                      </button>
+                      <span className="footer-sep" aria-hidden="true" />
+                      <button type="button" className="footer-action" disabled={!hasSelection} onClick={() => setModal('edit-schedule')}>
+                        <ClockIcon /> Edit schedule
+                      </button>
+                      <span className="footer-sep" aria-hidden="true" />
+                      <button type="button" className="footer-action" disabled={!hasSelection} onClick={() => setResetPasswordIntern(selectedIntern)}>
+                        <KeyIcon /> Reset password
+                      </button>
+                      <span className="footer-sep" aria-hidden="true" />
+                      <button type="button" className="footer-action danger" disabled={!hasSelection} onClick={() => setModal('confirm-remove')}>
+                        <XIcon /> Remove intern
+                      </button>
+                    </div>
+                  </div>
                 </div>
-              </div>
-            )}
+              )
+            })()}
 
             {/* ── TASKS TAB ── */}
             {tab === 'tasks' && (
@@ -1517,7 +1733,7 @@ export default function AdminDashboard({ user, onLogout }) {
                       <div className="intern-avatar" style={avatarStyle(viewingAttendance.avatarColor)}>{getInitials(viewingAttendance.name)}</div>
                       <div>
                         <div className="attendance-intern-name">{viewingAttendance.name}</div>
-                        <div className="attendance-intern-sub">{viewingAttendance.email} · {Math.floor(viewingAttendance.hoursRendered || 0)} hrs rendered</div>
+                        <div className="attendance-intern-sub">{viewingAttendance.email} · {formatHoursValue(viewingAttendance.hoursRendered)} hrs rendered</div>
                       </div>
                     </div>
                     <div className="intern-table-header" style={{ gridTemplateColumns: '1.2fr 1fr 1fr 0.8fr 0.6fr' }}>
