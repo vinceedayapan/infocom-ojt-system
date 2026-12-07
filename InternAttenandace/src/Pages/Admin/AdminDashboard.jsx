@@ -8,6 +8,8 @@ import {
   getShiftSettings, saveShiftSettings, editAttendanceRecord,
   getAllAttendanceInRange, updateInternShift
 } from '../../firebase'
+import { DAYS, getWeekSchedule, hasSavedSchedule, saveWeekSchedule } from '../../roster'
+import { getAnnouncements, createAnnouncement, deleteAnnouncement, ANNOUNCEMENT_LIMITS } from '../../announcements'
 
 // ── Helpers ──
 function getInitials(name) {
@@ -75,8 +77,64 @@ const SunIcon = () => (<Icon size={14}><circle cx="12" cy="12" r="4" /><path d="
 const PlusIcon = () => (<Icon><path d="M12 5v14" /><path d="M5 12h14" /></Icon>)
 const KeyIcon = () => (<Icon size={14}><circle cx="7.5" cy="15.5" r="4.5" /><path d="m11 12 9-9" /><path d="m16 7 3 3" /></Icon>)
 const XIcon = () => (<Icon size={14}><path d="M18 6 6 18" /><path d="m6 6 12 12" /></Icon>)
+const PencilIcon = () => (<Icon size={14}><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" /></Icon>)
+const MegaphoneIcon = () => (<Icon size={15}><path d="m3 11 18-5v12L3 14v-3z" /><path d="M11.6 16.8a3 3 0 1 1-5.8-1.6" /></Icon>)
+const TrashIcon = () => (<Icon size={14}><path d="M3 6h18" /><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" /><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" /></Icon>)
 
 const INTERN_COLS = '2.2fr 1.5fr 1fr 1fr'
+
+// Counts a number up to its value. Only this tiny component re-renders each frame,
+// not the whole dashboard, so it stays smooth.
+function CountUp({ value, duration = 700 }) {
+  const [display, setDisplay] = useState(0)
+  const fromRef = useRef(0)
+
+  useEffect(() => {
+    const target  = Number(value) || 0
+    const from    = fromRef.current
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    const total   = reduced || from === target ? 0 : duration
+    const start   = performance.now()
+    let raf
+    const tick = (now) => {
+      const t = total === 0 ? 1 : Math.min(1, (now - start) / total)
+      const eased = 1 - Math.pow(1 - t, 3)
+      setDisplay(Math.round(from + (target - from) * eased))
+      if (t < 1) raf = requestAnimationFrame(tick)
+      else fromRef.current = target
+    }
+    raf = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(raf)
+  }, [value, duration])
+
+  return <>{display}</>
+}
+
+// Placeholder shown while the first data loads
+function AdminSkeleton() {
+  return (
+    <div className="admin-card" aria-busy="true" aria-label="Loading">
+      <div className="ad-skel-wrap">
+        <div className="admin-card-header">
+          <div>
+            <div className="ad-skel" style={{ width: 140, height: 18 }} />
+            <div className="ad-skel" style={{ width: 260, maxWidth: '60vw', height: 12, marginTop: 10 }} />
+          </div>
+          <div className="ad-skel" style={{ width: 120, height: 40, borderRadius: 10 }} />
+        </div>
+        {[0, 1, 2, 3].map(i => (
+          <div className="ad-skel-row" key={i}>
+            <div className="ad-skel" style={{ width: 38, height: 38, borderRadius: 10 }} />
+            <div style={{ flex: 1 }}>
+              <div className="ad-skel" style={{ width: '38%', height: 12 }} />
+              <div className="ad-skel" style={{ width: '24%', height: 10, marginTop: 8 }} />
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
 
 // ── Confirm Delete Modal ──
 function ConfirmModal({ name, onConfirm, onCancel }) {
@@ -750,6 +808,351 @@ function EditAttendanceModal({ log, onSave, onCancel }) {
 }
 
 // ── Settings Tab ──
+function formatWhen(date) {
+  if (!date) return 'just now'
+  return date.toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' })
+}
+
+// ── Announcements tab: post updates for all interns ──
+function AnnouncementsTab({ user }) {
+  const [items, setItems]           = useState([])
+  const [loading, setLoading]       = useState(true)
+  const [loadError, setLoadError]   = useState('')
+  const [title, setTitle]           = useState('')
+  const [body, setBody]             = useState('')
+  const [important, setImportant]   = useState(false)
+  const [posting, setPosting]       = useState(false)
+  const [error, setError]           = useState('')
+  const [toDelete, setToDelete]     = useState(null)
+  const [deleting, setDeleting]     = useState(false)
+  const [deleteError, setDeleteError] = useState('')
+
+  useEffect(() => {
+    let active = true
+    getAnnouncements()
+      .then(list => { if (active) setItems(list) })
+      .catch(err => { console.error(err); if (active) setLoadError('Could not load announcements.') })
+      .finally(() => { if (active) setLoading(false) })
+    return () => { active = false }
+  }, [])
+
+  const handlePost = async (e) => {
+    e.preventDefault()
+    if (!title.trim() || !body.trim()) { setError('Add a title and a message.'); return }
+    setPosting(true); setError('')
+    try {
+      const created = await createAnnouncement({ title, body, important }, user)
+      setItems(prev => [created, ...prev])
+      setTitle(''); setBody(''); setImportant(false)
+    } catch (err) {
+      console.error(err)
+      setError('Could not post the announcement. Check your connection and try again.')
+    } finally {
+      setPosting(false)
+    }
+  }
+
+  const handleDelete = async () => {
+    setDeleting(true); setDeleteError('')
+    try {
+      await deleteAnnouncement(toDelete.id)
+      setItems(prev => prev.filter(a => a.id !== toDelete.id))
+      setToDelete(null)
+    } catch (err) {
+      console.error(err)
+      setDeleteError('Could not delete it. Please try again.')
+    } finally {
+      setDeleting(false)
+    }
+  }
+
+  return (
+    <div className="ann-stack">
+      {/* Composer */}
+      <div className="admin-card">
+        <div className="admin-card-header">
+          <div>
+            <div className="admin-card-title">New announcement</div>
+            <div className="admin-card-sub">Post an update for all interns.</div>
+          </div>
+        </div>
+        <form className="ann-form" onSubmit={handlePost}>
+          <div className="ann-field">
+            <label htmlFor="ann-title">Title</label>
+            <input
+              id="ann-title" type="text" value={title}
+              maxLength={ANNOUNCEMENT_LIMITS.title}
+              placeholder="e.g. Office closed this Friday"
+              onChange={e => setTitle(e.target.value)}
+            />
+          </div>
+          <div className="ann-field">
+            <label htmlFor="ann-body">Message</label>
+            <textarea
+              id="ann-body" rows={4} value={body}
+              maxLength={ANNOUNCEMENT_LIMITS.body}
+              placeholder="Write the details here…"
+              onChange={e => setBody(e.target.value)}
+            />
+            <span className="ann-count">{body.length}/{ANNOUNCEMENT_LIMITS.body}</span>
+          </div>
+          {error && <div className="modal-error" role="alert">{error}</div>}
+          <div className="ann-form-foot">
+            <label className="ann-toggle">
+              <input type="checkbox" checked={important} onChange={e => setImportant(e.target.checked)} />
+              Mark as important
+            </label>
+            <button type="submit" className="btn-add" disabled={posting || !title.trim() || !body.trim()}>
+              <MegaphoneIcon /> {posting ? 'Posting…' : 'Post announcement'}
+            </button>
+          </div>
+        </form>
+      </div>
+
+      {/* Posted */}
+      <div className="admin-card">
+        <div className="admin-card-header">
+          <div>
+            <div className="admin-card-title">Posted announcements</div>
+            <div className="admin-card-sub">
+              {loading ? 'Loading…' : `${items.length} announcement${items.length === 1 ? '' : 's'}, newest first.`}
+            </div>
+          </div>
+        </div>
+        <div className="ann-list">
+          {loading ? (
+            <div className="empty-state">Loading…</div>
+          ) : loadError ? (
+            <div className="empty-state">{loadError}</div>
+          ) : items.length === 0 ? (
+            <div className="empty-state">No announcements yet. Your first post will appear here.</div>
+          ) : (
+            items.map(a => (
+              <article className="ann-item" key={a.id}>
+                <div className="ann-item-head">
+                  <div className="ann-item-titlewrap">
+                    <h3 className="ann-item-title">{a.title}</h3>
+                    {a.important && <span className="ann-badge">Important</span>}
+                  </div>
+                  <button type="button" className="btn-icon danger" onClick={() => { setDeleteError(''); setToDelete(a) }}>
+                    <TrashIcon /> Delete
+                  </button>
+                </div>
+                <p className="ann-item-body">{a.body}</p>
+                <div className="ann-item-meta">Posted by {a.authorName} · {formatWhen(a.createdAt)}</div>
+              </article>
+            ))
+          )}
+        </div>
+      </div>
+
+      {toDelete && (
+        <div className="modal-overlay">
+          <div className="modal">
+            <div className="modal-title">Delete announcement</div>
+            <div className="modal-sub">
+              Delete <strong>{toDelete.title}</strong>? Interns won’t see it anymore. This can’t be undone.
+            </div>
+            {deleteError && <div className="modal-error" role="alert" style={{ marginBottom: 12 }}>{deleteError}</div>}
+            <div className="modal-actions">
+              <button type="button" className="btn-modal-cancel" onClick={() => setToDelete(null)} disabled={deleting}>Cancel</button>
+              <button type="button" className="btn-modal-confirm" style={{ background: '#ff5f57' }} onClick={handleDelete} disabled={deleting}>
+                {deleting ? 'Deleting…' : 'Delete'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+// compact 24h hours like the Excel roster: "07:00","15:00" -> "0700–1500"
+function rosterHours(cfg) {
+  if (!cfg) return ''
+  return `${cfg.start.replace(':', '')}–${cfg.end.replace(':', '')}`
+}
+
+// ── Weekly duty roster: duty days and rest days for every intern ──
+function RosterCard({ interns, shiftSettings, onSaved }) {
+  const [filter, setFilter]   = useState('all')
+  const [editing, setEditing] = useState(null)
+
+  const todayKey  = DAYS[new Date().getDay()].key
+  const todayName = DAYS[new Date().getDay()].long
+  const shiftOrder = { morning: 0, mid: 1, gy: 2 }
+
+  const rows = interns
+    .filter(i => filter === 'all' || i.shift === filter)
+    .sort((a, b) => {
+      const sd = (shiftOrder[a.shift] ?? 3) - (shiftOrder[b.shift] ?? 3)
+      return sd !== 0 ? sd : (a.name || '').localeCompare(b.name || '')
+    })
+
+  const onDutyToday = rows.filter(i => getWeekSchedule(i)[todayKey] !== 'rest').length
+  const restToday   = rows.length - onDutyToday
+
+  return (
+    <div className="admin-card">
+      <div className="admin-card-header">
+        <div>
+          <div className="admin-card-title">Duty Roster</div>
+          <div className="admin-card-sub">
+            {rows.length === 0
+              ? 'Each intern’s duty days and rest days.'
+              : `Today is ${todayName} · ${onDutyToday} on duty · ${restToday} on rest`}
+          </div>
+        </div>
+        <div className="task-subtabs" role="group" aria-label="Filter by shift">
+          {[['all', 'All'], ['morning', 'Morning'], ['mid', 'Mid'], ['gy', 'GY']].map(([val, label]) => (
+            <button
+              key={val} type="button"
+              className={`task-subtab ${filter === val ? 'active' : ''}`}
+              aria-pressed={filter === val}
+              onClick={() => setFilter(val)}
+            >
+              {label}
+              <span className="subtab-count">{val === 'all' ? interns.length : interns.filter(i => i.shift === val).length}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="ro-legend" aria-label="Legend">
+        <span className="ro-key ro-key--morning">Morning</span>
+        <span className="ro-key ro-key--mid">Mid</span>
+        <span className="ro-key ro-key--gy">GY</span>
+        <span className="ro-key ro-key--rest">Rest day</span>
+      </div>
+
+      <div className="ro-scroll">
+        <div className="ro-table">
+          <div className="ro-grid ro-head">
+            <div className="ro-th ro-person">Intern</div>
+            {DAYS.map(d => (
+              <div key={d.key} className={`ro-th ro-day ${d.key === todayKey ? 'is-today' : ''}`}>{d.short}</div>
+            ))}
+            <div className="ro-th" />
+          </div>
+
+          <div className="ro-rows">
+            {rows.length === 0 && (
+              <div className="empty-state">
+                {interns.length === 0 ? 'No interns yet. Add interns to build the roster.' : 'No interns on this shift.'}
+              </div>
+            )}
+            {rows.map(intern => {
+              const week = getWeekSchedule(intern)
+              const dutyDays = DAYS.filter(d => week[d.key] !== 'rest').length
+              return (
+                <div className="ro-grid ro-row" key={intern.uid}>
+                  <div className="ro-person">
+                    <div className="intern-avatar" style={avatarStyle(intern.avatarColor)}>{getInitials(intern.name)}</div>
+                    <div className="ro-person-text">
+                      <div className="intern-name">{intern.name}</div>
+                      <div className="intern-email">
+                        {dutyDays} duty · {7 - dutyDays} rest{!hasSavedSchedule(intern) && ' · default'}
+                      </div>
+                    </div>
+                  </div>
+                  {DAYS.map(d => {
+                    const value = week[d.key]
+                    const isRest = value === 'rest'
+                    const cfg = isRest ? null : shiftSettings[value]
+                    return (
+                      <div
+                        key={d.key}
+                        className={`ro-cell ro-cell--${isRest ? 'rest' : value} ${d.key === todayKey ? 'is-today' : ''}`}
+                        title={isRest ? `${d.long}: rest day` : `${d.long}: ${cfg?.label || value} shift, ${to12Hour(cfg?.start || '')} – ${to12Hour(cfg?.end || '')}`}
+                      >
+                        {isRest ? 'Rest' : rosterHours(cfg)}
+                      </div>
+                    )
+                  })}
+                  <div>
+                    <button type="button" className="btn-icon ro-edit" aria-label={`Edit roster for ${intern.name}`} onClick={() => setEditing(intern)}>
+                      <PencilIcon />
+                    </button>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        </div>
+      </div>
+
+      {editing && (
+        <EditRosterModal
+          intern={editing}
+          shiftSettings={shiftSettings}
+          onCancel={() => setEditing(null)}
+          onSave={async (week) => {
+            const saved = await saveWeekSchedule(editing.uid, week)
+            onSaved(editing.uid, saved)
+            setEditing(null)
+          }}
+        />
+      )}
+    </div>
+  )
+}
+
+function EditRosterModal({ intern, shiftSettings, onSave, onCancel }) {
+  const [week, setWeek]       = useState(() => getWeekSchedule(intern))
+  const [loading, setLoading] = useState(false)
+  const [error, setError]     = useState('')
+
+  const base = ['morning', 'mid', 'gy'].includes(intern.shift) ? intern.shift : 'morning'
+  const label = (key) => {
+    const sc = shiftSettings[key]
+    return `${sc.label} (${to12Hour(sc.start)} – ${to12Hour(sc.end)})`
+  }
+  const setDay = (key, value) => setWeek(prev => ({ ...prev, [key]: value }))
+  const preset = (fn) => setWeek(Object.fromEntries(DAYS.map(d => [d.key, fn(d.key)])))
+
+  const handleSave = async () => {
+    setLoading(true); setError('')
+    try {
+      await onSave(week)
+    } catch (err) {
+      console.error(err)
+      setError('Could not save the roster. Please try again.')
+      setLoading(false)
+    }
+  }
+
+  return (
+    <div className="modal-overlay"><div className="modal">
+      <div className="modal-title">Duty roster</div>
+      <div className="modal-sub">Set duty days and rest days for <strong>{intern.name}</strong>.</div>
+
+      <div className="ro-presets">
+        <button type="button" className="btn-icon" onClick={() => preset(k => (k === 'sat' || k === 'sun' ? 'rest' : base))}>Mon–Fri on duty</button>
+        <button type="button" className="btn-icon" onClick={() => preset(() => base)}>All 7 days on duty</button>
+      </div>
+
+      <div className="modal-form">
+        {DAYS.map(d => (
+          <div className="modal-field ro-edit-row" key={d.key}>
+            <label htmlFor={`ro-${d.key}`}>{d.long}</label>
+            <select id={`ro-${d.key}`} value={week[d.key]} onChange={e => setDay(d.key, e.target.value)}>
+              <option value="rest">Rest day</option>
+              <option value="morning">{label('morning')}</option>
+              <option value="mid">{label('mid')}</option>
+              <option value="gy">{label('gy')}</option>
+            </select>
+          </div>
+        ))}
+        {error && <div className="modal-error" role="alert">{error}</div>}
+        <div className="modal-actions">
+          <button type="button" className="btn-modal-cancel" onClick={onCancel} disabled={loading}>Cancel</button>
+          <button type="button" className="btn-modal-confirm" onClick={handleSave} disabled={loading}>{loading ? 'Saving…' : 'Save roster'}</button>
+        </div>
+      </div>
+    </div></div>
+  )
+}
+
 function EditScheduleModal({ intern, shiftSettings, onSave, onCancel }) {
   const [shift, setShift] = useState(intern.shift || 'morning')
   const [loading, setLoading] = useState(false)
@@ -1231,7 +1634,7 @@ export default function AdminDashboard({ user, onLogout }) {
               <span className="ad-metric-label">Total interns</span>
               <span className="ad-metric-icon"><UsersIcon /></span>
             </div>
-            <div className="ad-metric-value">{interns.length}</div>
+            <div className="ad-metric-value"><CountUp value={interns.length} /></div>
             <div className="ad-metric-desc">Interns in your workspace</div>
           </div>
 
@@ -1241,7 +1644,7 @@ export default function AdminDashboard({ user, onLogout }) {
               <span className="ad-metric-label">Present now</span>
               <span className="ad-metric-icon"><ClockIconLg /></span>
             </div>
-            <div className="ad-metric-value">{presentCount}</div>
+            <div className="ad-metric-value"><CountUp value={presentCount} /></div>
             <div className="ad-metric-desc">Interns currently clocked in</div>
             <button
               type="button" className="present-refresh-btn" title="Refresh" aria-label="Refresh present count"
@@ -1280,7 +1683,7 @@ export default function AdminDashboard({ user, onLogout }) {
               <span className="ad-metric-label">Active tasks</span>
               <span className="ad-metric-icon"><ClipboardIcon /></span>
             </div>
-            <div className="ad-metric-value">{tasks.filter(t => t.status !== 'done').length}</div>
+            <div className="ad-metric-value"><CountUp value={tasks.filter(t => t.status !== 'done').length} /></div>
             <div className="ad-metric-desc">Tasks to keep on your radar</div>
           </div>
         </div>
@@ -1292,6 +1695,7 @@ export default function AdminDashboard({ user, onLogout }) {
               ['interns', 'Interns', <UsersIcon />],
               ['tasks', 'Tasks', <ClipboardIcon />],
               ['attendance', 'Attendance', <CalendarCheckIcon />],
+              ['announcements', 'Announcements', <MegaphoneIcon />],
               ['settings', 'Schedule', <CalendarClockIcon />],
             ].map(([key, label, icon]) => (
               <button
@@ -1307,7 +1711,7 @@ export default function AdminDashboard({ user, onLogout }) {
         </div>
 
         {loadingData ? (
-          <div style={{ textAlign: 'center', padding: '60px', color: 'var(--muted)', fontSize: '0.8rem' }}>Loading...</div>
+          <AdminSkeleton />
         ) : (
           <>
             {/* ── INTERNS TAB ── */}
@@ -1788,15 +2192,25 @@ export default function AdminDashboard({ user, onLogout }) {
               </div>
             )}
 
+            {/* ── ANNOUNCEMENTS TAB ── */}
+            {tab === 'announcements' && <AnnouncementsTab user={user} />}
+
             {/* ── SETTINGS TAB ── */}
             {tab === 'settings' && (
-              <SettingsTab
-                shiftSettings={shiftSettings}
-                onSave={async (updated) => {
-                  await saveShiftSettings(updated)
-                  setShiftSettings(updated)
-                }}
-              />
+              <div className="ad-stack">
+                <RosterCard
+                  interns={interns}
+                  shiftSettings={shiftSettings}
+                  onSaved={(uid, week) => setInterns(prev => prev.map(i => i.uid === uid ? { ...i, weekSchedule: week } : i))}
+                />
+                <SettingsTab
+                  shiftSettings={shiftSettings}
+                  onSave={async (updated) => {
+                    await saveShiftSettings(updated)
+                    setShiftSettings(updated)
+                  }}
+                />
+              </div>
             )}
           </>
         )}

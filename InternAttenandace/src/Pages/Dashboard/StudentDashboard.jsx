@@ -2,8 +2,10 @@ import { useState, useEffect, useLayoutEffect, useRef } from 'react'
 import { flushSync } from 'react-dom'
 import './StudentDashboard.css'
 import { formatLog, getAvailableMonths, monthLabel, sumMinutes, formatHours, downloadMyExcel } from './attendanceUtils'
-import { timeIn, timeOut, getAttendanceLogs, getTasksForInternAll, updateTaskStatus, getUser, logoutUser, changePassword } from '../../firebase'
+import { timeIn, timeOut, getAttendanceLogs, getTasksForInternAll, updateTaskStatus, getUser, getShiftSettings, logoutUser, changePassword } from '../../firebase'
 import ThemePicker from '../../components/ThemePicker'
+import { subscribeAnnouncements, formatAnnouncementDate } from '../../announcements'
+import { DEFAULT_SHIFTS, to12Hour, formatMinutes, getShiftWindow, getLateAt, lateMinutes, getLogFlags, friendlyTimeError } from './shiftUtils'
 
 /* ── Helpers ── */
 function useClockTime() {
@@ -49,9 +51,59 @@ function withViewTransition(update) {
   document.startViewTransition(apply)
 }
 
+// Remembers (per intern, per device) which announcements were already seen
+function readSeen(uid) {
+  try {
+    const v = localStorage.getItem(`ojt-ann-seen-${uid}`)
+    return v ? Number(v) : null
+  } catch {
+    return null
+  }
+}
+function writeSeen(uid, ms) {
+  try {
+    localStorage.setItem(`ojt-ann-seen-${uid}`, String(ms))
+  } catch {
+    /* storage unavailable — fine, the badge just won't be remembered */
+  }
+}
+
+// Counts a number up to its value. Only this tiny component re-renders each frame.
+function CountUp({ value, duration = 700 }) {
+  const [display, setDisplay] = useState(0)
+  const fromRef = useRef(0)
+
+  useEffect(() => {
+    const target  = Number(value) || 0
+    const from    = fromRef.current
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    const total   = reduced || from === target ? 0 : duration
+    const start   = performance.now()
+    let raf
+    const tick = (now) => {
+      const t = total === 0 ? 1 : Math.min(1, (now - start) / total)
+      const eased = 1 - Math.pow(1 - t, 3)
+      setDisplay(from + (target - from) * eased)
+      if (t < 1) raf = requestAnimationFrame(tick)
+      else fromRef.current = target
+    }
+    raf = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(raf)
+  }, [value, duration])
+
+  return <>{String(Number(display.toFixed(2)))}</>
+}
+
 const STATUS_LABELS   = { pending: 'Pending', 'in-progress': 'In Progress', done: 'Done' }
 const PRIORITY_LABELS = { high: 'High', medium: 'Medium', low: 'Low' }
 const SHIFT_LABELS    = { morning: 'Morning Shift', mid: 'Mid Shift', gy: 'GY Shift' }
+// The duty (shift) a record belongs to, e.g. "Morning Shift" + "7:00 AM – 3:00 PM"
+function getDuty(log, cfgs) {
+  const cfg = cfgs[log.shift]
+  if (!cfg) return { name: SHIFT_LABELS[log.shift] || '—', time: '' }
+  return { name: `${cfg.label} Shift`, time: `${to12Hour(cfg.start)} – ${to12Hour(cfg.end)}` }
+}
+
 const FILTERS         = ['All', 'Pending', 'In Progress', 'Done']
 
 /* ── Small inline icons ── */
@@ -95,6 +147,9 @@ const DownloadIcon = () => (
 )
 const CalendarIcon = () => (
   <Icon size={18}><rect x="3" y="4" width="18" height="18" rx="2" /><path d="M16 2v4" /><path d="M8 2v4" /><path d="M3 10h18" /></Icon>
+)
+const BellIcon = () => (
+  <Icon size={20}><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" /><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" /></Icon>
 )
 const MenuIcon = () => (
   <Icon size={20}><path d="M4 7h16" /><path d="M4 12h16" /><path d="M4 17h16" /></Icon>
@@ -170,6 +225,18 @@ function FullTaskRow({ task, uid, onStatusChange }) {
         )}
       </div>
     </div>
+  )
+}
+
+/* ── Badges on an attendance record: Late / Overtime / No time out ── */
+function LogFlags({ flags }) {
+  if (!flags.late && !flags.overtime && !flags.missingOut) return null
+  return (
+    <span className="sd-flags">
+      {flags.late       && <span className="sd-flag sd-flag--late">Late</span>}
+      {flags.overtime   && <span className="sd-flag sd-flag--ot">Overtime</span>}
+      {flags.missingOut && <span className="sd-flag sd-flag--miss">No time out</span>}
+    </span>
   )
 }
 
@@ -263,8 +330,20 @@ export default function StudentDashboard({ user, onLogout }) {
   const [downloading, setDownloading]   = useState(false)
   const [attNote, setAttNote]           = useState('')
   const [menuOpen, setMenuOpen]         = useState(false)
+  const [announcements, setAnnouncements] = useState([])
+  const [annLoaded, setAnnLoaded]       = useState(false)
+  const [annOpen, setAnnOpen]           = useState(false)
+  const [annSince, setAnnSince]         = useState(0)      // what counted as "new" when the panel opened
+  const [seenAt, setSeenAt]             = useState(() => readSeen(user?.uid))
+  const [entered, setEntered]           = useState(false)
+  const [shiftCfgs, setShiftCfgs]       = useState(DEFAULT_SHIFTS)
+  const [toast, setToast]               = useState(null)
+  const [confirmOut, setConfirmOut]     = useState(false)
   const gridRef         = useRef(null)
   const menuRef         = useRef(null)
+  const bellRef         = useRef(null)
+  const sheetCloseRef   = useRef(null)
+  const sheetListRef    = useRef(null)
   const menuBtnRef      = useRef(null)
   const tasksRef        = useRef(null)
   const tasksBackRef    = useRef(null)
@@ -275,6 +354,13 @@ export default function StudentDashboard({ user, onLogout }) {
 
   const tasksOpen = expanded === 'tasks'
   const attOpen   = expanded === 'attendance'
+
+  // Announcements newer than the last time this intern opened the panel
+  const unreadList = seenAt == null
+    ? []
+    : announcements.filter(a => a.createdAt && a.createdAt.getTime() > seenAt)
+  const unreadCount        = unreadList.length
+  const hasImportantUnread = unreadList.some(a => a.important)
 
   const shift      = user?.shift || 'morning'
   const shiftLabel = SHIFT_LABELS[shift] || SHIFT_LABELS.morning
@@ -302,13 +388,18 @@ export default function StudentDashboard({ user, onLogout }) {
   const handleTimeIn = async () => {
     setLoadingIn(true); setError('')
     try {
-      await timeIn(user.uid, shift)
+      const result = await timeIn(user.uid, shift)
       setTimeInAt(new Date())
       setTimeState('timed-in')
       const updated = await getAttendanceLogs(user.uid)
       setLogs(updated)
+      const at = formatClock(new Date())
+      setToast(result?.status === 'late'
+        ? { tone: 'warn', text: `Timed in at ${at}. You were marked late.` }
+        : { tone: 'ok',   text: `Timed in at ${at}. You’re on time!` })
     } catch (err) {
-      setError(err.message)
+      console.error(err)
+      setError(friendlyTimeError(err))
     } finally { setLoadingIn(false) }
   }
 
@@ -316,16 +407,21 @@ export default function StudentDashboard({ user, onLogout }) {
     setLoadingOut(true); setError('')
     try {
       await timeOut(user.uid, shift)
+      setConfirmOut(false)
       setTimeState('timed-out')
       const updated = await getAttendanceLogs(user.uid)
       setLogs(updated)
+      const worked = updated.find(l => l.date === getActiveShiftDate(shift))?.duration
+      setToast({ tone: 'ok', text: `Timed out at ${formatClock(new Date())}.${worked ? ` You worked ${worked}.` : ''}` })
       // Refresh total hours so the card updates without a page reload
       try {
         const fresh = await getUser(user.uid)
         if (fresh) setHours(fresh.hoursRendered || 0)
       } catch (e) { console.error(e) }
     } catch (err) {
-      setError(err.message)
+      console.error(err)
+      setConfirmOut(false)
+      setError(friendlyTimeError(err))
     } finally { setLoadingOut(false) }
   }
 
@@ -393,11 +489,11 @@ export default function StudentDashboard({ user, onLogout }) {
 
   // Escape closes the expanded card (unless a popup is open)
   useEffect(() => {
-    if (!expanded || showTheme || showChangePw || menuOpen) return
+    if (!expanded || showTheme || showChangePw || menuOpen || annOpen || confirmOut) return
     const onKey = (e) => { if (e.key === 'Escape') setPanel(null) }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [expanded, showTheme, showChangePw, menuOpen])
+  }, [expanded, showTheme, showChangePw, menuOpen, annOpen, confirmOut])
 
   // Phone menu: close on outside tap or Escape, arrow keys move between items
   useEffect(() => {
@@ -425,23 +521,123 @@ export default function StudentDashboard({ user, onLogout }) {
   }
   const runMenuAction = (fn) => { setMenuOpen(false); fn() }
 
-  // Overtime indicator — timed in and past shift end time
-  const isOvertime = (() => {
-    if (timeState !== 'timed-in' || !timeInAt) return false
-    const shiftEnd = { morning: '15:00', mid: '22:00', gy: '07:00' }
-    const [eh, em] = (shiftEnd[shift] || '15:00').split(':').map(Number)
-    const n = new Date()
-    if (shift === 'gy') return n.getHours() >= 7 && n.getHours() < 12
-    return n.getHours() > eh || (n.getHours() === eh && n.getMinutes() >= em)
-  })()
+  // The admin's Schedule settings (shift start/end and when "late" begins)
+  useEffect(() => {
+    getShiftSettings()
+      .then(cfg => setShiftCfgs({ ...DEFAULT_SHIFTS, ...cfg }))
+      .catch(console.error)
+  }, [])
+
+  // Toast disappears by itself
+  useEffect(() => {
+    if (!toast) return
+    const t = setTimeout(() => setToast(null), 4200)
+    return () => clearTimeout(t)
+  }, [toast])
+
+  // Escape closes the "time out now?" question
+  useEffect(() => {
+    if (!confirmOut || loadingOut) return
+    const onKey = (e) => { if (e.key === 'Escape') setConfirmOut(false) }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [confirmOut, loadingOut])
+
+  // Live announcements (updates instantly when an admin posts)
+  useEffect(() => {
+    if (!user?.uid) return
+    const unsubscribe = subscribeAnnouncements(
+      (list) => {
+        setAnnouncements(list)
+        setAnnLoaded(true)
+        // First time on this device: only the last 7 days count as "new"
+        setSeenAt(prev => prev ?? Date.now() - 7 * 24 * 60 * 60 * 1000)
+      },
+      (err) => { console.error(err); setAnnLoaded(true) },
+    )
+    return unsubscribe
+  }, [user?.uid])
+
+  // Page-load animation plays once, then is switched off
+  useEffect(() => {
+    const t = setTimeout(() => setEntered(true), 900)
+    return () => clearTimeout(t)
+  }, [])
+
+  const markAnnouncementsSeen = () => {
+    const newest = announcements.reduce((max, a) => (a.createdAt ? Math.max(max, a.createdAt.getTime()) : max), 0)
+    if (!newest) return
+    const next = Math.max(seenAt ?? 0, newest)
+    setSeenAt(next)
+    writeSeen(user.uid, next)
+  }
+  const openAnnouncements = () => {
+    setAnnSince(seenAt ?? 0)
+    setAnnOpen(true)
+    markAnnouncementsSeen()
+  }
+  const closeAnnouncements = () => {
+    setAnnOpen(false)
+    markAnnouncementsSeen()
+    bellRef.current?.focus({ preventScroll: true })
+  }
+
+  // Panel: lock page scroll, Escape closes, Tab stays inside
+  useEffect(() => {
+    if (!annOpen) return
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    sheetCloseRef.current?.focus()
+    const onKey = (e) => {
+      if (e.key === 'Escape') closeAnnouncements()
+      if (e.key === 'Tab') {
+        e.preventDefault()
+        const onClose = document.activeElement === sheetCloseRef.current
+        ;(onClose ? sheetListRef : sheetCloseRef).current?.focus()
+      }
+    }
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.body.style.overflow = prevOverflow
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [annOpen])
+
+  // Shift info from the admin's Schedule settings
+  const shiftCfg   = shiftCfgs[shift] || shiftCfgs.morning
+  const activeDate = getActiveShiftDate(shift)
+  const shiftWin   = getShiftWindow(shiftCfg, activeDate)
+  const isOvertime = timeState === 'timed-in' && now > shiftWin.end
 
   /* ── Derived display values ── */
-  const todayLog     = logs.find(l => l.date === getActiveShiftDate(shift))
+  const todayLog     = logs.find(l => l.date === activeDate)
   const timeInShown  = todayLog?.timeIn?.toDate  ? formatLogTime(todayLog.timeIn.toDate())  : (timeInAt ? formatLogTime(timeInAt) : '—')
   const timeOutShown = todayLog?.timeOut?.toDate ? formatLogTime(todayLog.timeOut.toDate()) : '—'
   const statusText   = isOvertime
     ? 'On overtime'
     : { idle: 'Not clocked in', 'timed-in': 'Clocked in', 'timed-out': 'Clocked out' }[timeState]
+
+  // Live "worked so far", on-time / late label, and the line under the status
+  const timeInDate = todayLog?.timeIn?.toDate ? todayLog.timeIn.toDate() : timeInAt
+  const workedMin  = timeInDate ? Math.max(0, Math.floor((now - timeInDate) / 60000)) : 0
+  const lateNow    = now > getLateAt(shiftCfg, activeDate)
+  let statusNote = ''
+  let noteWarn   = false
+  if (timeState === 'idle') {
+    noteWarn   = lateNow
+    statusNote = lateNow ? 'Timing in now will be marked late' : `Shift starts at ${to12Hour(shiftCfg.start)}`
+  } else if (timeState === 'timed-in') {
+    statusNote = `Worked ${formatMinutes(workedMin)}`
+  } else if (todayLog?.duration) {
+    statusNote = `Worked ${todayLog.duration}`
+  }
+  let statusPill = null
+  if (timeState !== 'idle' && todayLog) {
+    const lateBy = lateMinutes(todayLog, shiftCfg)
+    statusPill = todayLog.status === 'late'
+      ? { tone: 'late', label: lateBy > 0 ? `Late · ${formatMinutes(lateBy)}` : 'Late' }
+      : { tone: 'ok', label: 'On time' }
+  }
 
   const hoursText = formatHours(Math.round(hours * 60))
   const hoursPct  = user?.hoursRequired ? Math.min(100, (hours / user.hoursRequired) * 100) : 0
@@ -458,6 +654,7 @@ export default function StudentDashboard({ user, onLogout }) {
   const availableMonths = getAvailableMonths(logs)
   const attLogs         = attMonth === 'all' ? logs : logs.filter(l => l.date?.startsWith(attMonth))
   const attMinutes      = sumMinutes(attLogs)
+  const lateCount       = attLogs.filter(l => l.status === 'late').length
 
   let action
   if (timeState === 'idle') {
@@ -468,7 +665,7 @@ export default function StudentDashboard({ user, onLogout }) {
     )
   } else if (timeState === 'timed-in') {
     action = (
-      <button type="button" className="sd-btn sd-btn--out" onClick={handleTimeOut} disabled={loadingOut}>
+      <button type="button" className="sd-btn sd-btn--out" onClick={() => setConfirmOut(true)} disabled={loadingOut} aria-haspopup="dialog">
         {loadingOut ? 'Timing out…' : <><ArrowUpIcon /> Time out</>}
       </button>
     )
@@ -478,7 +675,7 @@ export default function StudentDashboard({ user, onLogout }) {
 
   return (
     <>
-      <div className="sd">
+      <div className={`sd ${entered ? 'is-entered' : ''}`}>
         <div className="sd-wrap">
 
           {/* ── Header ── */}
@@ -491,6 +688,20 @@ export default function StudentDashboard({ user, onLogout }) {
 
             <div className="sd-head-actions">
               <span className="sd-shift-pill">{shiftLabel}</span>
+              <button
+                ref={bellRef} type="button"
+                className={`sd-bell ${unreadCount > 0 ? 'has-unread' : ''}`}
+                aria-haspopup="dialog"
+                aria-label={unreadCount > 0 ? `Announcements, ${unreadCount} new` : 'Announcements'}
+                onClick={openAnnouncements}
+              >
+                <span className="sd-bell-icon" key={unreadCount}><BellIcon /></span>
+                {unreadCount > 0 && (
+                  <span className={`sd-bell-badge ${hasImportantUnread ? 'is-important' : ''}`}>
+                    {unreadCount > 9 ? '9+' : unreadCount}
+                  </span>
+                )}
+              </button>
               <div className="sd-toolbar" role="toolbar" aria-label="Account actions">
                 <button type="button" className="sd-tool" onClick={handleLogout} title="Logout">
                   <LogoutIcon /><span className="sd-tool-label">Logout</span>
@@ -535,7 +746,7 @@ export default function StudentDashboard({ user, onLogout }) {
             {/* ── Total hours ── */}
             <section className="sd-card sd-card--navy sd-hours" aria-label="Total hours rendered">
               <h2 className="sd-label">Total Hours Rendered</h2>
-              <div className={`sd-hours-number ${hoursText.length > 5 ? 'is-long' : ''}`}>{hoursText}</div>
+              <div className={`sd-hours-number ${hoursText.length > 5 ? 'is-long' : ''}`}><CountUp value={Math.round(hours * 60) / 60} /></div>
               <div className="sd-hours-bottom">
                 {user?.hoursRequired ? (
                   <div
@@ -572,8 +783,12 @@ export default function StudentDashboard({ user, onLogout }) {
                   <span className="sd-tile-value">{timeOutShown}</span>
                 </div>
                 <div className="sd-tile sd-tile--status">
-                  <span className="sd-tile-label">Status</span>
+                  <span className="sd-tile-labelrow">
+                    <span className="sd-tile-label">Status</span>
+                    {statusPill && <span className={`sd-pill sd-pill--${statusPill.tone}`}>{statusPill.label}</span>}
+                  </span>
                   <span className="sd-tile-value">{statusText}</span>
+                  {statusNote && <span className={`sd-tile-note ${noteWarn ? 'is-warn' : ''}`}>{statusNote}</span>}
                 </div>
               </div>
 
@@ -619,7 +834,7 @@ export default function StudentDashboard({ user, onLogout }) {
                     <div className="sd-att-stat">
                       <span className="sd-att-stat-label">Days present</span>
                       <span className="sd-att-stat-value">{attLogs.length}</span>
-                      <span className="sd-att-stat-unit">Days</span>
+                      <span className="sd-att-stat-unit">Days{lateCount > 0 ? ` · ${lateCount} late` : ''}</span>
                     </div>
                     <div className="sd-att-stat sd-att-stat--filter">
                       <label className="sd-att-stat-label" htmlFor="sd-att-month">Filter</label>
@@ -638,7 +853,7 @@ export default function StudentDashboard({ user, onLogout }) {
 
                   <div className="sd-att-table">
                     <div className="sd-att-row sd-att-row--head">
-                      <span>Date</span><span>Time in</span><span>Time out</span><span>Duration</span>
+                      <span>Date</span><span>Duty</span><span>Time in</span><span>Time out</span><span>Duration</span>
                     </div>
                     <div className="sd-att-rows">
                       {logsLoading ? (
@@ -658,7 +873,12 @@ export default function StudentDashboard({ user, onLogout }) {
                           const f = formatLog(log)
                           return (
                             <div className="sd-att-row" key={log.id || i}>
-                              <span className="sd-att-date">{f.date}</span>
+                              <span className="sd-att-date">{f.date}<LogFlags flags={getLogFlags(log, shiftCfgs, activeDate)} /></span>
+                              <span className="sd-att-duty">
+                                <span className="sd-att-mlabel">Duty</span>
+                                {getDuty(log, shiftCfgs).name}
+                                {getDuty(log, shiftCfgs).time && <span className="sd-att-duty-time">{getDuty(log, shiftCfgs).time}</span>}
+                              </span>
                               <span className="sd-att-in"><span className="sd-att-mlabel">In</span>{f.timeIn}</span>
                               <span className="sd-att-out"><span className="sd-att-mlabel">Out</span>{f.timeOut}</span>
                               <span className="sd-att-dur"><span className="sd-chip">{f.duration}</span></span>
@@ -700,6 +920,7 @@ export default function StudentDashboard({ user, onLogout }) {
                             <div>
                               <div className="sd-recent-title">{f.date}</div>
                               <div className="sd-recent-sub">{f.timeIn} – {f.timeOut}</div>
+                              <LogFlags flags={getLogFlags(log, shiftCfgs, activeDate)} />
                             </div>
                             <span className="sd-chip">{f.duration}</span>
                           </div>
@@ -800,9 +1021,78 @@ export default function StudentDashboard({ user, onLogout }) {
 
           </div>
         </div>
+
+        {/* ── Toast ── */}
+        {toast && <div className={`sd-toast sd-toast--${toast.tone}`} role="status">{toast.text}</div>}
+
+        {/* ── Announcements panel ── */}
+        {annOpen && (
+          <div className="sd-sheet-overlay" onClick={closeAnnouncements}>
+            <div
+              className="sd-sheet" role="dialog" aria-modal="true" aria-labelledby="sd-ann-title"
+              onClick={e => e.stopPropagation()}
+            >
+              <div className="sd-sheet-head">
+                <div>
+                  <h2 id="sd-ann-title" className="sd-card-title">Announcements</h2>
+                  <p className="sd-card-sub">
+                    {announcements.length === 0 ? 'Updates from your admin appear here.' : 'Latest updates from your admin'}
+                  </p>
+                </div>
+                <button ref={sheetCloseRef} type="button" className="sd-sheet-close" aria-label="Close announcements" onClick={closeAnnouncements}>
+                  <CloseIcon />
+                </button>
+              </div>
+
+              <div className="sd-sheet-list" ref={sheetListRef} tabIndex={0}>
+                {!annLoaded ? (
+                  <div className="sd-empty">Loading…</div>
+                ) : announcements.length === 0 ? (
+                  <div className="sd-empty">No announcements yet.</div>
+                ) : (
+                  announcements.map(a => {
+                    const isNew = !!a.createdAt && a.createdAt.getTime() > annSince
+                    return (
+                      <article key={a.id} className={`sd-ann ${isNew ? 'is-new' : ''} ${a.important ? 'is-important' : ''}`}>
+                        <div className="sd-ann-top">
+                          <h3 className="sd-ann-title">{a.title}</h3>
+                          <span className="sd-ann-tags">
+                            {isNew && <span className="sd-chip">New</span>}
+                            {a.important && <span className="sd-chip sd-chip--warn">Important</span>}
+                          </span>
+                        </div>
+                        <p className="sd-ann-body">{a.body}</p>
+                        <div className="sd-ann-meta">{a.authorName} · {formatAnnouncementDate(a.createdAt)}</div>
+                      </article>
+                    )
+                  })
+                )}
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Modals live outside .sd so they keep their own styling */}
+      {confirmOut && (
+        <div className="modal-overlay" style={{ zIndex: 1000 }}>
+          <div className="modal" role="alertdialog" aria-modal="true" aria-labelledby="sd-out-title">
+            <div className="modal-title" id="sd-out-title">Time out now?</div>
+            <div className="modal-sub">
+              You’ve worked <strong>{formatMinutes(workedMin)}</strong> today.
+              {now < shiftWin.end && <> Your shift ends at <strong>{to12Hour(shiftCfg.end)}</strong>, so this is early.</>}
+            </div>
+            <div className="modal-actions">
+              <button type="button" className="btn-modal-cancel" autoFocus onClick={() => setConfirmOut(false)} disabled={loadingOut}>
+                Keep working
+              </button>
+              <button type="button" className="btn-modal-confirm" onClick={handleTimeOut} disabled={loadingOut}>
+                {loadingOut ? 'Timing out…' : 'Time out'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {showTheme && <ThemePicker onClose={() => setShowTheme(false)} />}
       {showChangePw && <ChangePwModal onClose={() => setShowChangePw(false)} />}
     </>
