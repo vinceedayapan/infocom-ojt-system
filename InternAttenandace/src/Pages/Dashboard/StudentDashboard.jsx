@@ -2,7 +2,9 @@ import { useState, useEffect, useLayoutEffect, useRef } from 'react'
 import { flushSync } from 'react-dom'
 import './StudentDashboard.css'
 import { formatLog, getAvailableMonths, monthLabel, sumMinutes, formatHours, downloadMyExcel } from './attendanceUtils'
-import { timeIn, timeOut, getAttendanceLogs, getTasksForInternAll, updateTaskStatus, getUser, getShiftSettings, logoutUser, changePassword } from '../../firebase'
+import { getAttendanceLogs, getTasksForInternAll, updateTaskStatus, getUser, getShiftSettings, logoutUser, changePassword } from '../../firebase'
+import { getAdjustmentsFor, timeInScheduled, timeOutScheduled, resolveSchedule, pickActiveDate, toLocalDate, addDays, getRecordTiming, OVERTIME_MINUTES, subscribeMyRequests, subscribeProfile } from '../../schedule'
+import ScheduleSheet from './ScheduleSheet'
 import ThemePicker from '../../components/ThemePicker'
 import { subscribeAnnouncements, formatAnnouncementDate } from '../../announcements'
 import { DEFAULT_SHIFTS, to12Hour, formatMinutes, getShiftWindow, getLateAt, lateMinutes, getLogFlags, friendlyTimeError } from './shiftUtils'
@@ -26,22 +28,6 @@ function formatDate(date) {
 function formatLogTime(date) {
   return date.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })
 }
-function toLocalDate(d) {
-  const y   = d.getFullYear()
-  const m   = String(d.getMonth() + 1).padStart(2, '0')
-  const day = String(d.getDate()).padStart(2, '0')
-  return `${y}-${m}-${day}`
-}
-// GY shift: before noon, the active shift belongs to yesterday
-function getActiveShiftDate(shift) {
-  const now = new Date()
-  if (shift === 'gy' && now.getHours() < 12) {
-    const y = new Date(now); y.setDate(y.getDate() - 1)
-    return toLocalDate(y)
-  }
-  return toLocalDate(now)
-}
-
 // Runs a state change inside a browser view transition (smooth morph) when supported;
 // otherwise (older browsers, reduced-motion) it just applies the change instantly.
 function withViewTransition(update) {
@@ -99,9 +85,12 @@ const PRIORITY_LABELS = { high: 'High', medium: 'Medium', low: 'Low' }
 const SHIFT_LABELS    = { morning: 'Morning Shift', mid: 'Mid Shift', gy: 'GY Shift' }
 // The duty (shift) a record belongs to, e.g. "Morning Shift" + "7:00 AM – 3:00 PM"
 function getDuty(log, cfgs) {
-  const cfg = cfgs[log.shift]
-  if (!cfg) return { name: SHIFT_LABELS[log.shift] || '—', time: '' }
-  return { name: `${cfg.label} Shift`, time: `${to12Hour(cfg.start)} – ${to12Hour(cfg.end)}` }
+  const cfg  = cfgs[log.shift]
+  const name = cfg ? `${cfg.label} Shift` : (SHIFT_LABELS[log.shift] || '—')
+  if (log.schedStart && log.schedEnd) {
+    return { name, time: `${to12Hour(log.schedStart)} – ${to12Hour(log.schedEnd)}`, adjusted: log.schedSource === 'adjustment' }
+  }
+  return { name, time: cfg ? `${to12Hour(cfg.start)} – ${to12Hour(cfg.end)}` : '', adjusted: false }
 }
 
 const FILTERS         = ['All', 'Pending', 'In Progress', 'Done']
@@ -150,6 +139,9 @@ const CalendarIcon = () => (
 )
 const BellIcon = () => (
   <Icon size={20}><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" /><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" /></Icon>
+)
+const ScheduleIcon = () => (
+  <Icon><path d="M21 7.5V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3.5" /><path d="M16 2v4" /><path d="M8 2v4" /><path d="M3 10h5" /><circle cx="17.5" cy="17.5" r="4.5" /><path d="M17.5 15.5v2l1 1" /></Icon>
 )
 const MenuIcon = () => (
   <Icon size={20}><path d="M4 7h16" /><path d="M4 12h16" /><path d="M4 17h16" /></Icon>
@@ -230,11 +222,13 @@ function FullTaskRow({ task, uid, onStatusChange }) {
 
 /* ── Badges on an attendance record: Late / Overtime / No time out ── */
 function LogFlags({ flags }) {
-  if (!flags.late && !flags.overtime && !flags.missingOut) return null
+  if (!flags.late && !flags.earlyIn && !flags.leftEarly && !flags.overtime && !flags.missingOut) return null
   return (
     <span className="sd-flags">
       {flags.late       && <span className="sd-flag sd-flag--late">Late</span>}
-      {flags.overtime   && <span className="sd-flag sd-flag--ot">Overtime</span>}
+      {flags.earlyIn > 0   && <span className="sd-flag sd-flag--early">Early in · {formatMinutes(flags.earlyIn)}</span>}
+      {flags.leftEarly > 0 && <span className="sd-flag sd-flag--under">Left early · {formatMinutes(flags.leftEarly)}</span>}
+      {flags.overtime > 0  && <span className="sd-flag sd-flag--ot">Overtime · {formatMinutes(flags.overtime)}</span>}
       {flags.missingOut && <span className="sd-flag sd-flag--miss">No time out</span>}
     </span>
   )
@@ -312,8 +306,8 @@ function ChangePwModal({ onClose }) {
 export default function StudentDashboard({ user, onLogout }) {
   const now = useClockTime()
   const [filter, setFilter]             = useState('All')
-  const [timeState, setTimeState]       = useState('idle')
-  const [timeInAt, setTimeInAt]         = useState(null)
+  const [adjMap, setAdjMap]             = useState({})     // schedule adjustments by date
+  const [profile, setProfile]           = useState(() => ({ shift: user?.shift, weekSchedule: user?.weekSchedule || null }))
   const [logs, setLogs]                 = useState([])
   const [tasks, setTasks]               = useState([])
   const [logsLoading, setLogsLoading]   = useState(true)
@@ -336,11 +330,14 @@ export default function StudentDashboard({ user, onLogout }) {
   const [annSince, setAnnSince]         = useState(0)      // what counted as "new" when the panel opened
   const [seenAt, setSeenAt]             = useState(() => readSeen(user?.uid))
   const [entered, setEntered]           = useState(false)
+  const [requests, setRequests]         = useState([])      // this intern's schedule-change requests
+  const [schedOpen, setSchedOpen]       = useState(false)
   const [shiftCfgs, setShiftCfgs]       = useState(DEFAULT_SHIFTS)
   const [toast, setToast]               = useState(null)
   const [confirmOut, setConfirmOut]     = useState(false)
   const gridRef         = useRef(null)
   const menuRef         = useRef(null)
+  const seenStatus      = useRef(null)
   const bellRef         = useRef(null)
   const sheetCloseRef   = useRef(null)
   const sheetListRef    = useRef(null)
@@ -362,35 +359,69 @@ export default function StudentDashboard({ user, onLogout }) {
   const unreadCount        = unreadList.length
   const hasImportantUnread = unreadList.some(a => a.important)
 
-  const shift      = user?.shift || 'morning'
+  const shift      = profile.shift || 'morning'
   const shiftLabel = SHIFT_LABELS[shift] || SHIFT_LABELS.morning
 
   useEffect(() => {
     if (!user?.uid) return
-    const checkDate = getActiveShiftDate(shift)
 
-    getAttendanceLogs(user.uid).then(fetched => {
-      setLogs(fetched)
-      // Only today's record counts — strictly match the active shift date
-      const todayLog = fetched.find(l => l.date === checkDate)
-      if (todayLog) {
-        if (todayLog.timeOut) setTimeState('timed-out')
-        else { setTimeState('timed-in'); setTimeInAt(todayLog.timeIn?.toDate?.() || null) }
-      } else {
-        setTimeState('idle')
-        setTimeInAt(null)
-      }
-    }).catch(console.error).finally(() => setLogsLoading(false))
+    getAttendanceLogs(user.uid)
+      .then(setLogs)
+      .catch(console.error)
+      .finally(() => setLogsLoading(false))
 
     getTasksForInternAll(user.uid).then(setTasks).catch(console.error).finally(() => setTasksLoading(false))
-  }, [user?.uid, shift])
+  }, [user?.uid])
+
+  // Live copy of this intern's shift + weekly roster (updates the moment an admin approves a change)
+  useEffect(() => {
+    if (!user?.uid) return
+    return subscribeProfile(
+      user.uid,
+      (u) => setProfile({ shift: u.shift, weekSchedule: u.weekSchedule || null }),
+      console.error,
+    )
+  }, [user?.uid])
+
+  // This intern's schedule-change requests (live). Toast when the admin decides one.
+  useEffect(() => {
+    if (!user?.uid) return
+    return subscribeMyRequests(
+      user.uid,
+      (list) => {
+        if (seenStatus.current) {
+          list.forEach(r => {
+            if (seenStatus.current[r.id] === 'pending' && r.status !== 'pending') {
+              setToast(r.status === 'approved'
+                ? { tone: 'ok',   text: 'Your schedule change was approved.' }
+                : { tone: 'warn', text: 'Your schedule change request was declined.' })
+            }
+          })
+        }
+        seenStatus.current = Object.fromEntries(list.map(r => [r.id, r.status]))
+        setRequests(list)
+      },
+      console.error,
+    )
+  }, [user?.uid])
+
+  // Any schedule adjustment for yesterday/today (refreshed whenever a request changes,
+  // e.g. an approved "change hours for one date" request)
+  useEffect(() => {
+    if (!user?.uid) return
+    let active = true
+    const today = toLocalDate(new Date())
+    getAdjustmentsFor(user.uid, [addDays(today, -1), today])
+      .then(adj => { if (active) setAdjMap(adj) })
+      .catch(console.error)
+    return () => { active = false }
+  }, [user?.uid, requests])
+
 
   const handleTimeIn = async () => {
     setLoadingIn(true); setError('')
     try {
-      const result = await timeIn(user.uid, shift)
-      setTimeInAt(new Date())
-      setTimeState('timed-in')
+      const result = await timeInScheduled(user.uid)
       const updated = await getAttendanceLogs(user.uid)
       setLogs(updated)
       const at = formatClock(new Date())
@@ -406,12 +437,11 @@ export default function StudentDashboard({ user, onLogout }) {
   const handleTimeOut = async () => {
     setLoadingOut(true); setError('')
     try {
-      await timeOut(user.uid, shift)
+      const result = await timeOutScheduled(user.uid)
       setConfirmOut(false)
-      setTimeState('timed-out')
       const updated = await getAttendanceLogs(user.uid)
       setLogs(updated)
-      const worked = updated.find(l => l.date === getActiveShiftDate(shift))?.duration
+      const worked = result?.duration
       setToast({ tone: 'ok', text: `Timed out at ${formatClock(new Date())}.${worked ? ` You worked ${worked}.` : ''}` })
       // Refresh total hours so the card updates without a page reload
       try {
@@ -489,11 +519,11 @@ export default function StudentDashboard({ user, onLogout }) {
 
   // Escape closes the expanded card (unless a popup is open)
   useEffect(() => {
-    if (!expanded || showTheme || showChangePw || menuOpen || annOpen || confirmOut) return
+    if (!expanded || showTheme || showChangePw || menuOpen || annOpen || confirmOut || schedOpen) return
     const onKey = (e) => { if (e.key === 'Escape') setPanel(null) }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [expanded, showTheme, showChangePw, menuOpen, annOpen, confirmOut])
+  }, [expanded, showTheme, showChangePw, menuOpen, annOpen, confirmOut, schedOpen])
 
   // Phone menu: close on outside tap or Escape, arrow keys move between items
   useEffect(() => {
@@ -603,11 +633,30 @@ export default function StudentDashboard({ user, onLogout }) {
     }
   }, [annOpen])
 
-  // Shift info from the admin's Schedule settings
-  const shiftCfg   = shiftCfgs[shift] || shiftCfgs.morning
-  const activeDate = getActiveShiftDate(shift)
+  // The day's real hours: adjustment > weekly roster > normal shift (see schedule.js)
+  const todayStr     = toLocalDate(now)
+  const yesterdayStr = addDays(todayStr, -1)
+  const makeSched = (dateStr) => resolveSchedule({
+    dateStr, adjustment: adjMap[dateStr], weekSchedule: profile.weekSchedule, shiftKey: shift, cfgs: shiftCfgs,
+  })
+  const schedToday     = makeSched(todayStr)
+  const schedYesterday = makeSched(yesterdayStr)
+
+  // An open record (timed in, not out yet) from today or yesterday is the current duty
+  const openLog = logs
+    .filter(l => l.timeIn && !l.timeOut && (l.date === todayStr || l.date === yesterdayStr))
+    .sort((a, b) => b.date.localeCompare(a.date))[0]
+  const activeDate = openLog ? openLog.date : pickActiveDate(now, yesterdayStr, schedYesterday, todayStr)
+  const planned    = activeDate === yesterdayStr ? schedYesterday : activeDate === todayStr ? schedToday : makeSched(activeDate)
+  const savedLog   = logs.find(l => l.date === activeDate)
+  // Once timed in, the hours saved on the record are the truth
+  const shiftCfg   = savedLog?.schedStart
+    ? { start: savedLog.schedStart, end: savedLog.schedEnd, lateAfter: savedLog.schedLateAfter || savedLog.schedStart, source: savedLog.schedSource || 'shift', restDay: false }
+    : planned
+  const timeState  = openLog ? 'timed-in' : (savedLog?.timeOut ? 'timed-out' : 'idle')
+  const timeInAt   = openLog?.timeIn?.toDate ? openLog.timeIn.toDate() : null
   const shiftWin   = getShiftWindow(shiftCfg, activeDate)
-  const isOvertime = timeState === 'timed-in' && now > shiftWin.end
+  const isOvertime = timeState === 'timed-in' && now.getTime() > shiftWin.end.getTime() + OVERTIME_MINUTES * 60000
 
   /* ── Derived display values ── */
   const todayLog     = logs.find(l => l.date === activeDate)
@@ -624,8 +673,10 @@ export default function StudentDashboard({ user, onLogout }) {
   let statusNote = ''
   let noteWarn   = false
   if (timeState === 'idle') {
-    noteWarn   = lateNow
-    statusNote = lateNow ? 'Timing in now will be marked late' : `Shift starts at ${to12Hour(shiftCfg.start)}`
+    noteWarn   = lateNow && !shiftCfg.restDay
+    statusNote = shiftCfg.restDay
+      ? 'Rest day on your roster'
+      : lateNow ? 'Timing in now will be marked late' : `Duty starts at ${to12Hour(shiftCfg.start)}`
   } else if (timeState === 'timed-in') {
     statusNote = `Worked ${formatMinutes(workedMin)}`
   } else if (todayLog?.duration) {
@@ -634,9 +685,10 @@ export default function StudentDashboard({ user, onLogout }) {
   let statusPill = null
   if (timeState !== 'idle' && todayLog) {
     const lateBy = lateMinutes(todayLog, shiftCfg)
+    const early = getRecordTiming(todayLog, shiftCfgs[todayLog.shift]).earlyIn
     statusPill = todayLog.status === 'late'
       ? { tone: 'late', label: lateBy > 0 ? `Late · ${formatMinutes(lateBy)}` : 'Late' }
-      : { tone: 'ok', label: 'On time' }
+      : { tone: 'ok', label: early > 0 ? `Early · ${formatMinutes(early)}` : 'On time' }
   }
 
   const hoursText = formatHours(Math.round(hours * 60))
@@ -703,6 +755,10 @@ export default function StudentDashboard({ user, onLogout }) {
                 )}
               </button>
               <div className="sd-toolbar" role="toolbar" aria-label="Account actions">
+                <button type="button" className="sd-tool" onClick={() => setSchedOpen(true)} title="My schedule">
+                  <ScheduleIcon /><span className="sd-tool-label">My Schedule</span>
+                </button>
+                <span className="sd-tool-sep" aria-hidden="true" />
                 <button type="button" className="sd-tool" onClick={handleLogout} title="Logout">
                   <LogoutIcon /><span className="sd-tool-label">Logout</span>
                 </button>
@@ -726,6 +782,9 @@ export default function StudentDashboard({ user, onLogout }) {
                 </button>
                 {menuOpen && (
                   <div className="sd-menu-panel" role="menu" onKeyDown={onMenuKeyDown}>
+                    <button type="button" role="menuitem" className="sd-menu-item" onClick={() => runMenuAction(() => setSchedOpen(true))}>
+                      <ScheduleIcon /> My Schedule
+                    </button>
                     <button type="button" role="menuitem" className="sd-menu-item" onClick={() => runMenuAction(handleLogout)}>
                       <LogoutIcon /> Logout
                     </button>
@@ -795,7 +854,12 @@ export default function StudentDashboard({ user, onLogout }) {
               {error && <div className="sd-alert" role="alert">{error}</div>}
 
               <div className="sd-time-foot">
-                <span className="sd-shift-note">Current shift: {shiftLabel}</span>
+                <span className="sd-shift-note">
+                  {shiftCfg.restDay && timeState === 'idle'
+                    ? 'Rest day on your roster'
+                    : `Duty: ${to12Hour(shiftCfg.start)} – ${to12Hour(shiftCfg.end)}`}
+                  {shiftCfg.source === 'adjustment' && <span className="sd-pill sd-pill--ok">Adjusted</span>}
+                </span>
                 {action}
               </div>
             </section>
@@ -877,6 +941,7 @@ export default function StudentDashboard({ user, onLogout }) {
                               <span className="sd-att-duty">
                                 <span className="sd-att-mlabel">Duty</span>
                                 {getDuty(log, shiftCfgs).name}
+                                {getDuty(log, shiftCfgs).adjusted && <span className="sd-flag sd-flag--adj">Adjusted</span>}
                                 {getDuty(log, shiftCfgs).time && <span className="sd-att-duty-time">{getDuty(log, shiftCfgs).time}</span>}
                               </span>
                               <span className="sd-att-in"><span className="sd-att-mlabel">In</span>{f.timeIn}</span>
@@ -1021,6 +1086,18 @@ export default function StudentDashboard({ user, onLogout }) {
 
           </div>
         </div>
+
+        {/* ── My schedule panel ── */}
+        {schedOpen && (
+          <ScheduleSheet
+            uid={user.uid}
+            profile={profile}
+            shiftCfgs={shiftCfgs}
+            requests={requests}
+            onClose={() => setSchedOpen(false)}
+            onSent={() => setToast({ tone: 'ok', text: 'Request sent. Your admin will review it.' })}
+          />
+        )}
 
         {/* ── Toast ── */}
         {toast && <div className={`sd-toast sd-toast--${toast.tone}`} role="status">{toast.text}</div>}

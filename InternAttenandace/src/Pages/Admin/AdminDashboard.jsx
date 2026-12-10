@@ -8,6 +8,7 @@ import {
   getShiftSettings, saveShiftSettings, editAttendanceRecord,
   getAllAttendanceInRange, updateInternShift
 } from '../../firebase'
+import { toLocalDate, addDays, shiftTime, resolveSchedule, getAdjustmentsInRange, saveAdjustments, deleteAdjustments, getRecordTiming, subscribeAllRequests, approveScheduleRequest, rejectScheduleRequest, describeRequest, cleanRosterChanges } from '../../schedule'
 import { DAYS, getWeekSchedule, hasSavedSchedule, saveWeekSchedule } from '../../roster'
 import { getAnnouncements, createAnnouncement, deleteAnnouncement, ANNOUNCEMENT_LIMITS } from '../../announcements'
 
@@ -36,7 +37,18 @@ function formatLog(log) {
   const timeInStr = log.timeIn?.toDate ? log.timeIn.toDate().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true }) : '—'
   const timeOutStr = log.timeOut?.toDate ? log.timeOut.toDate().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true }) : '—'
   const dateStr = log.date ? new Date(log.date + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', weekday: 'short' }) : '—'
-  return { date: dateStr, timeIn: timeInStr, timeOut: timeOutStr, duration: log.duration || '—' }
+  return { date: dateStr, timeIn: timeInStr, timeOut: timeOutStr, duration: log.duration || '—', timeInDay: dayLabel(log.timeIn), timeOutDay: dayLabel(log.timeOut) }
+}
+
+// "Tue, Dec 8" for a Firestore timestamp — so overnight duties show which day they ended on
+function dayLabel(ts) {
+  return ts?.toDate ? ts.toDate().toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }) : ''
+}
+// 219 -> "3h 39m", 45 -> "45m"
+function formatMins(total) {
+  const h = Math.floor(total / 60)
+  const m = total % 60
+  return h > 0 ? `${h}h ${String(m).padStart(2, '0')}m` : `${m}m`
 }
 
 const STATUS_LABELS = { pending: 'Pending', 'in-progress': 'In Progress', done: 'Done' }
@@ -50,6 +62,12 @@ function to12Hour(time24) {
   return `${h12}:${m.toString().padStart(2, '0')} ${ampm}`
 }
 
+// Hours that applied to an attendance record: saved at time-in (includes any adjustment),
+// or the shift settings for older records
+function recordHours(rec, cfg) {
+  if (rec?.schedStart && rec?.schedEnd) return { start: rec.schedStart, end: rec.schedEnd }
+  return cfg ? { start: cfg.start, end: cfg.end } : null
+}
 // ── Icons ──
 function Icon({ size = 16, children }) {
   return (
@@ -76,6 +94,9 @@ const SunriseIcon = () => (<Icon size={14}><path d="M12 2v4" /><path d="m4.93 10
 const SunIcon = () => (<Icon size={14}><circle cx="12" cy="12" r="4" /><path d="M12 2v2" /><path d="M12 20v2" /><path d="m4.93 4.93 1.41 1.41" /><path d="m17.66 17.66 1.41 1.41" /><path d="M2 12h2" /><path d="M20 12h2" /><path d="m6.34 17.66-1.41 1.41" /><path d="m19.07 4.93-1.41 1.41" /></Icon>)
 const PlusIcon = () => (<Icon><path d="M12 5v14" /><path d="M5 12h14" /></Icon>)
 const KeyIcon = () => (<Icon size={14}><circle cx="7.5" cy="15.5" r="4.5" /><path d="m11 12 9-9" /><path d="m16 7 3 3" /></Icon>)
+const BellIcon = () => (<Icon size={20}><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" /><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" /></Icon>)
+const InboxIcon = () => (<Icon size={18}><polyline points="22 12 16 12 14 15 10 15 8 12 2 12" /><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" /></Icon>)
+const CheckIcon = () => (<Icon size={14}><path d="M20 6 9 17l-5-5" /></Icon>)
 const XIcon = () => (<Icon size={14}><path d="M18 6 6 18" /><path d="m6 6 12 12" /></Icon>)
 const PencilIcon = () => (<Icon size={14}><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" /></Icon>)
 const MegaphoneIcon = () => (<Icon size={15}><path d="m3 11 18-5v12L3 14v-3z" /><path d="M11.6 16.8a3 3 0 1 1-5.8-1.6" /></Icon>)
@@ -597,7 +618,10 @@ function DownloadExcelModal({ interns, shiftSettings, onCancel }) {
           const intern = internMap[r.uid]
           const status = !r.timeOut ? 'No Time Out' : r.status === 'late' ? 'Late' : 'Complete'
           const sc = shiftSettings[r.shift]
-          const schedule = sc ? `${to12Hour(sc.start)} – ${to12Hour(sc.end)}` : shiftMap[r.shift] || r.shift || '—'
+          const hrs = recordHours(r, sc)
+          const schedule = hrs
+            ? `${to12Hour(hrs.start)} – ${to12Hour(hrs.end)}${r.schedSource === 'adjustment' ? ' (adjusted)' : ''}`
+            : shiftMap[r.shift] || r.shift || '—'
           const rowIdx = aoa.length
           aoa.push([intern?.name || 'Unknown', intern?.email || '—', schedule, fmt(r.timeIn), fmt(r.timeOut), r.duration || '—', status])
           styles[rowIdx] = status === 'No Time Out' ? 'data-warning' : status === 'Late' ? 'data-late' : 'data'
@@ -974,13 +998,21 @@ function rosterHours(cfg) {
 }
 
 // ── Weekly duty roster: duty days and rest days for every intern ──
-function RosterCard({ interns, shiftSettings, onSaved }) {
+function RosterCard({ interns, shiftSettings, adjustments = [], onSaved }) {
   const [filter, setFilter]   = useState('all')
   const [editing, setEditing] = useState(null)
 
   const todayKey  = DAYS[new Date().getDay()].key
   const todayName = DAYS[new Date().getDay()].long
   const shiftOrder = { morning: 0, mid: 1, gy: 2 }
+
+  // This week's real dates (Sun–Sat) and the one-off adjustments that fall on them
+  const todayIdx  = new Date().getDay()
+  const weekDates = (() => {
+    const start = new Date(); start.setDate(start.getDate() - start.getDay())
+    return DAYS.map((_, i) => { const x = new Date(start); x.setDate(start.getDate() + i); return toLocalDate(x) })
+  })()
+  const adjMap = Object.fromEntries(adjustments.map(a => [`${a.uid}_${a.date}`, a]))
 
   const rows = interns
     .filter(i => filter === 'all' || i.shift === filter)
@@ -989,7 +1021,7 @@ function RosterCard({ interns, shiftSettings, onSaved }) {
       return sd !== 0 ? sd : (a.name || '').localeCompare(b.name || '')
     })
 
-  const onDutyToday = rows.filter(i => getWeekSchedule(i)[todayKey] !== 'rest').length
+  const onDutyToday = rows.filter(i => getWeekSchedule(i)[todayKey] !== 'rest' || adjMap[`${i.uid}_${weekDates[todayIdx]}`]).length
   const restToday   = rows.length - onDutyToday
 
   return (
@@ -1023,14 +1055,17 @@ function RosterCard({ interns, shiftSettings, onSaved }) {
         <span className="ro-key ro-key--mid">Mid</span>
         <span className="ro-key ro-key--gy">GY</span>
         <span className="ro-key ro-key--rest">Rest day</span>
+        <span className="ro-key ro-key--adj">Adjusted this week</span>
       </div>
 
       <div className="ro-scroll">
         <div className="ro-table">
           <div className="ro-grid ro-head">
             <div className="ro-th ro-person">Intern</div>
-            {DAYS.map(d => (
-              <div key={d.key} className={`ro-th ro-day ${d.key === todayKey ? 'is-today' : ''}`}>{d.short}</div>
+            {DAYS.map((d, i) => (
+              <div key={d.key} className={`ro-th ro-day ${d.key === todayKey ? 'is-today' : ''}`}>
+                {d.short}<span className="ro-date">{Number(weekDates[i].slice(8))}</span>
+              </div>
             ))}
             <div className="ro-th" />
           </div>
@@ -1055,7 +1090,19 @@ function RosterCard({ interns, shiftSettings, onSaved }) {
                       </div>
                     </div>
                   </div>
-                  {DAYS.map(d => {
+                  {DAYS.map((d, i) => {
+                    const adj = adjMap[`${intern.uid}_${weekDates[i]}`]
+                    if (adj) {
+                      return (
+                        <div
+                          key={d.key}
+                          className={`ro-cell ro-cell--adj ${d.key === todayKey ? 'is-today' : ''}`}
+                          title={`${d.long}: adjusted to ${to12Hour(adj.start)} – ${to12Hour(adj.end)}${adj.note ? ` (${adj.note})` : ''}`}
+                        >
+                          {`${adj.start.replace(':', '')}–${adj.end.replace(':', '')}`}
+                        </div>
+                      )
+                    }
                     const value = week[d.key]
                     const isRest = value === 'rest'
                     const cfg = isRest ? null : shiftSettings[value]
@@ -1150,6 +1197,394 @@ function EditRosterModal({ intern, shiftSettings, onSave, onCancel }) {
         </div>
       </div>
     </div></div>
+  )
+}
+
+function formatDay(dateStr) {
+  const [y, m, d] = dateStr.split('-').map(Number)
+  return new Date(y, m - 1, d).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })
+}
+
+// Merge consecutive days with the same hours + note into one row ("Dec 10 – Dec 12")
+function groupAdjustments(list) {
+  const sorted = [...list].sort((a, b) => a.uid.localeCompare(b.uid) || a.date.localeCompare(b.date))
+  const groups = []
+  sorted.forEach(a => {
+    const last = groups[groups.length - 1]
+    if (last && last.uid === a.uid && last.start === a.start && last.end === a.end && last.note === a.note && addDays(last.to, 1) === a.date) {
+      last.to = a.date
+      last.ids.push(a.id)
+    } else {
+      groups.push({ uid: a.uid, start: a.start, end: a.end, note: a.note, from: a.date, to: a.date, ids: [a.id] })
+    }
+  })
+  return groups.sort((a, b) => a.from.localeCompare(b.from))
+}
+
+// ── Schedule adjustments: one-off changes to an intern's hours ──
+function AdjustmentsCard({ interns, shiftSettings, adjustments, loaded, loadError, onSaved, onDeleted }) {
+  const [showAdd, setShowAdd]         = useState(false)
+  const [toDelete, setToDelete]       = useState(null)
+  const [deleting, setDeleting]       = useState(false)
+  const [deleteError, setDeleteError] = useState('')
+
+  const todayStr = toLocalDate(new Date())
+  const groups   = groupAdjustments(adjustments)
+
+  const handleDelete = async () => {
+    setDeleting(true); setDeleteError('')
+    try {
+      await deleteAdjustments(toDelete.ids)
+      onDeleted(toDelete.ids)
+      setToDelete(null)
+    } catch (err) {
+      console.error(err)
+      setDeleteError('Could not remove it. Please try again.')
+    } finally {
+      setDeleting(false)
+    }
+  }
+
+  return (
+    <div className="admin-card">
+      <div className="admin-card-header">
+        <div>
+          <div className="admin-card-title">Schedule adjustments</div>
+          <div className="admin-card-sub">One-off changes to an intern’s hours, like starting an hour later for a day.</div>
+        </div>
+        <button type="button" className="btn-add" onClick={() => setShowAdd(true)} disabled={interns.length === 0}>
+          <PlusIcon /> Add adjustment
+        </button>
+      </div>
+
+      <div className="adj-list">
+        {!loaded ? (
+          <div className="empty-state">Loading…</div>
+        ) : loadError ? (
+          <div className="empty-state">{loadError}</div>
+        ) : groups.length === 0 ? (
+          <div className="empty-state">No adjustments. Everyone follows their normal hours.</div>
+        ) : (
+          groups.map(g => {
+            const intern = interns.find(i => i.uid === g.uid)
+            const base = intern
+              ? resolveSchedule({ dateStr: g.from, adjustment: null, weekSchedule: intern.weekSchedule, shiftKey: intern.shift, cfgs: shiftSettings })
+              : null
+            return (
+              <div className={`adj-item ${g.to < todayStr ? 'is-past' : ''}`} key={g.ids[0]}>
+                <div className="intern-avatar" style={avatarStyle(intern?.avatarColor)}>{getInitials(intern?.name)}</div>
+                <div className="adj-main">
+                  <div className="adj-top">
+                    <span className="intern-name">{intern?.name || 'Unknown intern'}</span>
+                    <span className="adj-date">{g.from === g.to ? formatDay(g.from) : `${formatDay(g.from)} – ${formatDay(g.to)}`}</span>
+                  </div>
+                  <div className="adj-hours">
+                    {to12Hour(g.start)} – {to12Hour(g.end)}
+                    {g.end <= g.start && <span className="adj-was"> (ends next day)</span>}
+                    {base && <span className="adj-was"> · normally {to12Hour(base.start)} – {to12Hour(base.end)}</span>}
+                  </div>
+                  {g.note && <div className="adj-note">{g.note}</div>}
+                </div>
+                <button type="button" className="btn-icon danger" onClick={() => { setDeleteError(''); setToDelete(g) }}>
+                  <TrashIcon /> Remove
+                </button>
+              </div>
+            )
+          })
+        )}
+      </div>
+
+      {showAdd && (
+        <AddAdjustmentModal
+          interns={interns}
+          shiftSettings={shiftSettings}
+          onCancel={() => setShowAdd(false)}
+          onSave={async (payload) => {
+            const saved = await saveAdjustments(payload)
+            onSaved(saved)
+            setShowAdd(false)
+          }}
+        />
+      )}
+
+      {toDelete && (
+        <div className="modal-overlay">
+          <div className="modal">
+            <div className="modal-title">Remove adjustment</div>
+            <div className="modal-sub">
+              Remove this adjustment? The intern goes back to their normal hours for {toDelete.from === toDelete.to ? 'that day' : 'those days'}.
+              Attendance already recorded keeps the hours it was saved with.
+            </div>
+            {deleteError && <div className="modal-error" role="alert" style={{ marginBottom: 12 }}>{deleteError}</div>}
+            <div className="modal-actions">
+              <button type="button" className="btn-modal-cancel" onClick={() => setToDelete(null)} disabled={deleting}>Cancel</button>
+              <button type="button" className="btn-modal-confirm" style={{ background: '#ff5f57' }} onClick={handleDelete} disabled={deleting}>
+                {deleting ? 'Removing…' : 'Remove'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function AddAdjustmentModal({ interns, shiftSettings, onSave, onCancel }) {
+  const todayStr = toLocalDate(new Date())
+  const [uid, setUid]       = useState('')
+  const [from, setFrom]     = useState(todayStr)
+  const [to, setTo]         = useState('')
+  const [start, setStart]   = useState('')
+  const [end, setEnd]       = useState('')
+  const [note, setNote]     = useState('')
+  const [loading, setLoading] = useState(false)
+  const [error, setError]   = useState('')
+
+  const sortedInterns = [...interns].sort((a, b) => (a.name || '').localeCompare(b.name || ''))
+  const intern = interns.find(i => i.uid === uid)
+
+  // The intern's normal hours on the first date (roster or shift)
+  const baseFor = (internObj, dateStr) => (internObj && dateStr
+    ? resolveSchedule({ dateStr, adjustment: null, weekSchedule: internObj.weekSchedule, shiftKey: internObj.shift, cfgs: shiftSettings })
+    : null)
+  const base = baseFor(intern, from)
+
+  const pickIntern = (id) => {
+    setUid(id)
+    const b = baseFor(interns.find(i => i.uid === id), from)
+    if (b) { setStart(b.start); setEnd(b.end) }
+  }
+  const quick = (hours) => {
+    if (!base) return
+    setStart(shiftTime(base.start, hours * 60))
+    setEnd(shiftTime(base.end, hours * 60))
+  }
+
+  const buildDates = () => {
+    const last = to || from
+    const out = []
+    let d = from
+    while (d <= last && out.length <= 31) { out.push(d); d = addDays(d, 1) }
+    return out
+  }
+
+  const handleSave = async () => {
+    if (!uid)           { setError('Choose an intern.'); return }
+    if (!from)          { setError('Choose the date.'); return }
+    if (to && to < from) { setError('The last date must be on or after the first date.'); return }
+    const dates = buildDates()
+    if (dates.length > 31) { setError('You can adjust up to 31 days at a time.'); return }
+    if (!start || !end) { setError('Set the start and end time.'); return }
+    if (start === end)  { setError('The start and end time can’t be the same.'); return }
+    setLoading(true); setError('')
+    try {
+      await onSave({ uid, dates, start, end, note })
+    } catch (err) {
+      console.error(err)
+      setError('Could not save the adjustment. Please try again.')
+      setLoading(false)
+    }
+  }
+
+  return (
+    <div className="modal-overlay"><div className="modal">
+      <div className="modal-title">Add schedule adjustment</div>
+      <div className="modal-sub">Change an intern’s hours for specific days. It overrides their roster and shift.</div>
+
+      <div className="modal-form">
+        <div className="modal-field">
+          <label htmlFor="adj-intern">Intern</label>
+          <select id="adj-intern" value={uid} onChange={e => pickIntern(e.target.value)}>
+            <option value="">Select an intern…</option>
+            {sortedInterns.map(i => <option key={i.uid} value={i.uid}>{i.name}</option>)}
+          </select>
+        </div>
+
+        <div className="adj-two">
+          <div className="modal-field">
+            <label htmlFor="adj-from">From</label>
+            <input id="adj-from" type="date" value={from} min={todayStr} onChange={e => setFrom(e.target.value)} />
+          </div>
+          <div className="modal-field">
+            <label htmlFor="adj-to">To (optional)</label>
+            <input id="adj-to" type="date" value={to} min={from || todayStr} onChange={e => setTo(e.target.value)} />
+          </div>
+        </div>
+
+        {base && (
+          <div className="adj-base">
+            Normally {to12Hour(base.start)} – {to12Hour(base.end)}
+            {base.restDay && ' · rest day on their roster (this puts them on duty)'}
+          </div>
+        )}
+
+        <div className="adj-two">
+          <div className="modal-field">
+            <label htmlFor="adj-start">New start</label>
+            <input id="adj-start" type="time" value={start} onChange={e => setStart(e.target.value)} />
+          </div>
+          <div className="modal-field">
+            <label htmlFor="adj-end">New end</label>
+            <input id="adj-end" type="time" value={end} onChange={e => setEnd(e.target.value)} />
+          </div>
+        </div>
+
+        <div className="adj-quick" role="group" aria-label="Move the normal hours">
+          <span className="adj-quick-label">Move the normal hours:</span>
+          {[[-1, '−1 hr'], [1, '+1 hr'], [2, '+2 hr'], [3, '+3 hr']].map(([h, label]) => (
+            <button key={h} type="button" className="btn-icon" onClick={() => quick(h)} disabled={!base}>{label}</button>
+          ))}
+        </div>
+
+        {start && end && start !== end && (
+          <div className="adj-preview">
+            New hours: <strong>{to12Hour(start)} – {to12Hour(end)}</strong>{end <= start && ' (ends the next day)'}
+          </div>
+        )}
+
+        <div className="modal-field">
+          <label htmlFor="adj-note">Reason (optional)</label>
+          <input id="adj-note" type="text" maxLength={120} value={note} placeholder="e.g. Approved by manager, school activity" onChange={e => setNote(e.target.value)} />
+        </div>
+
+        {error && <div className="modal-error" role="alert">{error}</div>}
+        <div className="modal-actions">
+          <button type="button" className="btn-modal-cancel" onClick={onCancel} disabled={loading}>Cancel</button>
+          <button type="button" className="btn-modal-confirm" onClick={handleSave} disabled={loading}>{loading ? 'Saving…' : 'Save adjustment'}</button>
+        </div>
+      </div>
+    </div></div>
+  )
+}
+
+// ── Schedule tab: roster + adjustments + shift hours ──
+function ScheduleTab({ interns, setInterns, shiftSettings, onSaveShiftSettings }) {
+  const [adjustments, setAdjustments] = useState([])
+  const [adjLoaded, setAdjLoaded]     = useState(false)
+  const [adjError, setAdjError]       = useState('')
+
+  useEffect(() => {
+    let active = true
+    const today = toLocalDate(new Date())
+    getAdjustmentsInRange(addDays(today, -7), addDays(today, 60))
+      .then(list => { if (active) setAdjustments(list) })
+      .catch(err => { console.error(err); if (active) setAdjError('Could not load adjustments.') })
+      .finally(() => { if (active) setAdjLoaded(true) })
+    return () => { active = false }
+  }, [])
+
+  return (
+    <div className="ad-stack">
+      <RosterCard
+        interns={interns}
+        shiftSettings={shiftSettings}
+        adjustments={adjustments}
+        onSaved={(uid, week) => setInterns(prev => prev.map(i => i.uid === uid ? { ...i, weekSchedule: week } : i))}
+      />
+      <AdjustmentsCard
+        interns={interns}
+        shiftSettings={shiftSettings}
+        adjustments={adjustments}
+        loaded={adjLoaded}
+        loadError={adjError}
+        onSaved={(list) => setAdjustments(prev => [...prev.filter(a => !list.some(n => n.id === a.id)), ...list])}
+        onDeleted={(ids) => setAdjustments(prev => prev.filter(a => !ids.includes(a.id)))}
+      />
+      <SettingsTab shiftSettings={shiftSettings} onSave={onSaveShiftSettings} />
+    </div>
+  )
+}
+
+// ── Requests: interns ask for a schedule change, the admin approves or declines ──
+function RequestsTab({ requests, loaded, interns, shiftSettings, onApprove, onReject }) {
+  const [busyId, setBusyId] = useState(null)
+  const [errors, setErrors] = useState({})
+
+  const pending = requests.filter(r => r.status === 'pending')
+    .sort((a, b) => (a.createdAt?.getTime() ?? 0) - (b.createdAt?.getTime() ?? 0))
+  const decided = requests.filter(r => r.status !== 'pending').slice(0, 15)
+
+  const act = async (req, fn) => {
+    setBusyId(req.id)
+    setErrors(prev => ({ ...prev, [req.id]: '' }))
+    try {
+      await fn(req)
+    } catch (err) {
+      console.error(err)
+      setErrors(prev => ({ ...prev, [req.id]: 'Could not update this request. It may already be decided. Refresh and try again.' }))
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  const card = (req, isDecided) => {
+    const intern = interns.find(i => i.uid === req.uid)
+    return (
+      <article className="req-card" key={req.id}>
+        <div className="req-head">
+          <div className="intern-avatar" style={avatarStyle(intern?.avatarColor)}>{getInitials(intern?.name)}</div>
+          <div className="req-who">
+            <div className="intern-name">{intern?.name || 'Unknown intern'}</div>
+            <div className="intern-email">
+              {req.kind === 'roster' ? 'Weekly roster change' : 'One-date hours change'} · sent {formatWhen(req.createdAt)}
+            </div>
+          </div>
+          {isDecided && (
+            <span className={`req-status req-status--${req.status}`}>{req.status === 'approved' ? 'Approved' : 'Declined'}</span>
+          )}
+        </div>
+
+        <div className="req-lines">
+          {describeRequest(req, shiftSettings).map((line, i) => <div className="req-line" key={i}>{line}</div>)}
+        </div>
+        <div className="req-reason"><span>Reason</span>“{req.reason}”</div>
+
+        {!isDecided && (
+          <div className="req-actions">
+            <button type="button" className="btn-add" disabled={busyId === req.id} onClick={() => act(req, onApprove)}>
+              <CheckIcon /> {busyId === req.id ? 'Working…' : 'Approve'}
+            </button>
+            <button type="button" className="btn-icon danger" disabled={busyId === req.id} onClick={() => act(req, onReject)}>
+              <XIcon /> Decline
+            </button>
+            <span className="req-hint">Approving updates the roster for you and the intern.</span>
+          </div>
+        )}
+        {errors[req.id] && <div className="modal-error" role="alert">{errors[req.id]}</div>}
+      </article>
+    )
+  }
+
+  return (
+    <div className="ad-stack">
+      <div className="admin-card">
+        <div className="admin-card-header">
+          <div>
+            <div className="admin-card-title">Schedule requests</div>
+            <div className="admin-card-sub">
+              {!loaded ? 'Loading…' : pending.length === 0 ? 'Nothing waiting for approval.' : `${pending.length} waiting for approval`}
+            </div>
+          </div>
+        </div>
+        <div className="req-list">
+          {!loaded ? <div className="empty-state">Loading…</div>
+            : pending.length === 0 ? <div className="empty-state">You’re all caught up.</div>
+            : pending.map(r => card(r, false))}
+        </div>
+      </div>
+
+      {decided.length > 0 && (
+        <div className="admin-card">
+          <div className="admin-card-header">
+            <div>
+              <div className="admin-card-title">Recent decisions</div>
+              <div className="admin-card-sub">The last {decided.length} requests you handled.</div>
+            </div>
+          </div>
+          <div className="req-list">{decided.map(r => card(r, true))}</div>
+        </div>
+      )}
+    </div>
   )
 }
 
@@ -1421,6 +1856,8 @@ export default function AdminDashboard({ user, onLogout }) {
   const [showTheme, setShowTheme] = useState(false)
   const [showChangePw, setShowChangePw] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
+  const [requests, setRequests] = useState([])
+  const [reqLoaded, setReqLoaded] = useState(false)
   const menuRef = useRef(null)
   const menuBtnRef = useRef(null)
   const [resetPasswordIntern, setResetPasswordIntern] = useState(null)
@@ -1526,6 +1963,27 @@ export default function AdminDashboard({ user, onLogout }) {
     setModal(null)
   }
 
+  // Live schedule requests from interns (the bell + Requests tab update the moment one arrives)
+  useEffect(() => {
+    return subscribeAllRequests(
+      (list) => { setRequests(list); setReqLoaded(true) },
+      (err) => { console.error(err); setReqLoaded(true) },
+    )
+  }, [])
+  const pendingCount = requests.filter(r => r.status === 'pending').length
+
+  const handleApproveRequest = async (req) => {
+    let week = null
+    if (req.kind === 'roster') {
+      const intern = interns.find(i => i.uid === req.uid)
+      if (!intern) throw new Error('This intern no longer exists.')
+      // apply only the requested days on top of their CURRENT roster
+      week = { ...getWeekSchedule(intern), ...cleanRosterChanges(req.changes) }
+    }
+    await approveScheduleRequest(req, week)
+    if (week) setInterns(prev => prev.map(i => i.uid === req.uid ? { ...i, weekSchedule: week } : i))
+  }
+
   // Phone menu: close on outside tap or Escape, arrow keys move between items
   useEffect(() => {
     if (!menuOpen) return
@@ -1599,6 +2057,17 @@ export default function AdminDashboard({ user, onLogout }) {
               <p className="ad-role">OJT Administrator</p>
             </div>
 
+            <div className="ad-actions">
+            <button
+              type="button"
+              className={`ad-bell ${pendingCount > 0 ? 'has-pending' : ''}`}
+              aria-label={pendingCount > 0 ? `Schedule requests, ${pendingCount} waiting` : 'Schedule requests'}
+              onClick={() => { setTab('requests'); setViewingAttendance(null) }}
+            >
+              <span className="ad-bell-icon" key={pendingCount}><BellIcon /></span>
+              {pendingCount > 0 && <span className="ad-bell-badge">{pendingCount > 9 ? '9+' : pendingCount}</span>}
+            </button>
+
             <div className="ad-toolbar" role="toolbar" aria-label="Account actions">
               <button type="button" className="ad-tool" onClick={() => setShowChangePw(true)}><LockIcon /> Password</button>
               <span className="ad-tool-sep" aria-hidden="true" />
@@ -1623,6 +2092,7 @@ export default function AdminDashboard({ user, onLogout }) {
                   <button type="button" role="menuitem" className="ad-menu-item" onClick={() => runMenuAction(handleLogout)}><LogoutIcon /> Logout</button>
                 </div>
               )}
+            </div>
             </div>
           </div>
         </header>
@@ -1695,6 +2165,7 @@ export default function AdminDashboard({ user, onLogout }) {
               ['interns', 'Interns', <UsersIcon />],
               ['tasks', 'Tasks', <ClipboardIcon />],
               ['attendance', 'Attendance', <CalendarCheckIcon />],
+              ['requests', 'Requests', <InboxIcon />],
               ['announcements', 'Announcements', <MegaphoneIcon />],
               ['settings', 'Schedule', <CalendarClockIcon />],
             ].map(([key, label, icon]) => (
@@ -1704,6 +2175,7 @@ export default function AdminDashboard({ user, onLogout }) {
                 onClick={() => { setTab(key); setViewingAttendance(null) }}
               >
                 {icon} {label}
+                {key === 'requests' && pendingCount > 0 && <span className="ad-tab-badge">{pendingCount}</span>}
               </button>
             ))}
           </div>
@@ -2088,7 +2560,11 @@ export default function AdminDashboard({ user, onLogout }) {
                               const timeOutStr = rec.timeOut?.toDate ? rec.timeOut.toDate().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true }) : '—'
                               const incomplete = rec.timeIn && !rec.timeOut
                               const sc = shiftSettings[rec.shift]
-                              const scheduleStr = sc ? `${to12Hour(sc.start)} – ${to12Hour(sc.end)}` : (rec.shift || '—')
+                              const timing = getRecordTiming(rec, sc)
+                              const hrs = recordHours(rec, sc)
+                              const scheduleStr = hrs
+                                ? `${to12Hour(hrs.start)} – ${to12Hour(hrs.end)}${rec.schedSource === 'adjustment' ? ' · adj.' : ''}`
+                                : (rec.shift || '—')
                               return (
                                 <div key={i} className={`intern-row ${incomplete ? 'row-incomplete' : ''}`}
                                   style={{ gridTemplateColumns: '1.6fr 1.1fr 1fr 1fr 0.9fr 0.6fr', cursor: 'pointer' }}
@@ -2105,10 +2581,22 @@ export default function AdminDashboard({ user, onLogout }) {
                                     <span className="intern-schedule-badge" style={{ fontSize: '0.65rem' }}>
                                       🕐 {scheduleStr}
                                     </span>
+                                    {(rec.schedLateAfter || sc?.lateAfter) && (
+                                      <div className="att-sched-sub">
+                                        late after {to12Hour(rec.schedLateAfter || sc.lateAfter)}{!rec.schedLateAfter && ' (current setting)'}
+                                      </div>
+                                    )}
                                   </div>
-                                  <div className="intern-td" style={{ color: 'var(--accent)' }}>↓ {timeInStr}</div>
+                                  <div className="intern-td" style={{ color: 'var(--accent)' }}>
+                                    <div>↓ {timeInStr}</div>
+                                    <div className="att-day-tag">{dayLabel(rec.timeIn)}</div>
+                                    {timing.earlyIn > 0 && <span className="att-chip att-chip--early">Early · {formatMins(timing.earlyIn)}</span>}
+                                  </div>
                                   <div className="intern-td" style={{ color: incomplete ? '#f59e0b' : 'var(--accent2)' }}>
-                                    {incomplete ? '— missing' : `↑ ${timeOutStr}`}
+                                    <div>{incomplete ? '— missing' : `↑ ${timeOutStr}`}</div>
+                                    {!incomplete && <div className="att-day-tag">{dayLabel(rec.timeOut)}</div>}
+                                    {timing.leftEarly > 0 && <span className="att-chip att-chip--under">Left early · {formatMins(timing.leftEarly)}</span>}
+                                    {timing.overtime > 0 && <span className="att-chip att-chip--ot">Overtime · {formatMins(timing.overtime)}</span>}
                                   </div>
                                   <div className="intern-td muted">{rec.duration || '—'}</div>
                                   <div>
@@ -2154,30 +2642,26 @@ export default function AdminDashboard({ user, onLogout }) {
                         return filteredLogs.map((log, i) => {
                           const f = formatLog(log)
                           const incomplete = log.timeIn && !log.timeOut
-                          const isOvertime = (() => {
-                            if (!log.timeIn || !log.timeOut || !log.shift) return false
-                            const shiftCfg = shiftSettings[log.shift]
-                            if (!shiftCfg) return false
-                            const timeOutD = log.timeOut.toDate()
-                            const [eh, em] = shiftCfg.end.split(':').map(Number)
-                            const shiftEnd = new Date(timeOutD)
-                            shiftEnd.setHours(eh, em, 0, 0)
-                            if (log.shift === 'gy' && eh < 12) shiftEnd.setDate(shiftEnd.getDate() + 1)
-                            return timeOutD > shiftEnd
-                          })()
+                          const timing = getRecordTiming(log, shiftSettings[log.shift])
                           return (
                             <div className={`intern-row ${incomplete ? 'row-incomplete' : ''}`} key={i} style={{ gridTemplateColumns: '1.2fr 1fr 1fr 0.8fr 0.6fr' }}>
                               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                                 <span className="intern-td" style={{ fontFamily: 'var(--font-display)', fontWeight: 600 }}>{f.date}</span>
                                 {incomplete && <span className="att-flag">⚠️ No time out</span>}
                               </div>
-                              <div className="intern-td" style={{ color: 'var(--accent)' }}>↓ {f.timeIn}</div>
-                              <div className="intern-td" style={{ color: incomplete ? '#f59e0b' : 'var(--accent2)' }}>
-                                {incomplete ? '— missing' : `↑ ${f.timeOut}`}
+                              <div className="intern-td" style={{ color: 'var(--accent)' }}>
+                                <div>↓ {f.timeIn}</div>
+                                <div className="att-day-tag">{f.timeInDay}</div>
+                                {timing.earlyIn > 0 && <span className="att-chip att-chip--early">Early · {formatMins(timing.earlyIn)}</span>}
                               </div>
-                              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                              <div className="intern-td" style={{ color: incomplete ? '#f59e0b' : 'var(--accent2)' }}>
+                                <div>{incomplete ? '— missing' : `↑ ${f.timeOut}`}</div>
+                                {!incomplete && <div className="att-day-tag">{f.timeOutDay}</div>}
+                                {timing.leftEarly > 0 && <span className="att-chip att-chip--under">Left early · {formatMins(timing.leftEarly)}</span>}
+                              </div>
+                              <div>
                                 <span className="intern-td muted">{f.duration}</span>
-                                {isOvertime && <span className="att-overtime">⏱ OT</span>}
+                                {timing.overtime > 0 && <div><span className="att-chip att-chip--ot">Overtime · {formatMins(timing.overtime)}</span></div>}
                               </div>
                               <div>
                                 <button className="btn-icon" onClick={() => setEditingLog({ log, internUid: viewingAttendance.uid })}>✎ Edit</button>
@@ -2192,25 +2676,32 @@ export default function AdminDashboard({ user, onLogout }) {
               </div>
             )}
 
+            {/* ── REQUESTS TAB ── */}
+            {tab === 'requests' && (
+              <RequestsTab
+                requests={requests}
+                loaded={reqLoaded}
+                interns={interns}
+                shiftSettings={shiftSettings}
+                onApprove={handleApproveRequest}
+                onReject={rejectScheduleRequest}
+              />
+            )}
+
             {/* ── ANNOUNCEMENTS TAB ── */}
             {tab === 'announcements' && <AnnouncementsTab user={user} />}
 
             {/* ── SETTINGS TAB ── */}
             {tab === 'settings' && (
-              <div className="ad-stack">
-                <RosterCard
-                  interns={interns}
-                  shiftSettings={shiftSettings}
-                  onSaved={(uid, week) => setInterns(prev => prev.map(i => i.uid === uid ? { ...i, weekSchedule: week } : i))}
-                />
-                <SettingsTab
-                  shiftSettings={shiftSettings}
-                  onSave={async (updated) => {
-                    await saveShiftSettings(updated)
-                    setShiftSettings(updated)
-                  }}
-                />
-              </div>
+              <ScheduleTab
+                interns={interns}
+                setInterns={setInterns}
+                shiftSettings={shiftSettings}
+                onSaveShiftSettings={async (updated) => {
+                  await saveShiftSettings(updated)
+                  setShiftSettings(updated)
+                }}
+              />
             )}
           </>
         )}

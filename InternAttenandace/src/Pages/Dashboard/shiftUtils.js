@@ -46,20 +46,28 @@ export function getLateAt(cfg, dateStr) {
   return atTime(dateStr, cfg.lateAfter, cfg.lateAfter < cfg.start ? 1 : 0)
 }
 
-// How many minutes after the shift start someone timed in (0 if not late)
+// The hours that applied to a record: what was saved when the intern timed in
+// (this includes any adjustment), or the shift settings for older records.
+export function recordHours(log, cfg) {
+  if (log?.schedStart && log?.schedEnd) return { start: log.schedStart, end: log.schedEnd }
+  return cfg ? { start: cfg.start, end: cfg.end } : null
+}
+
+// How many minutes after the duty start someone timed in (0 if not late)
 export function lateMinutes(log, cfg) {
-  if (!log || log.status !== 'late' || !cfg || !log.timeIn?.toDate || !log.date) return 0
-  const diff = log.timeIn.toDate() - getShiftWindow(cfg, log.date).start
+  const hours = recordHours(log, cfg)
+  if (!log || log.status !== 'late' || !hours || !log.timeIn?.toDate || !log.date) return 0
+  const diff = log.timeIn.toDate() - getShiftWindow(hours, log.date).start
   return Math.max(0, Math.round(diff / 60000))
 }
 
 // Badges for one attendance record
 export function getLogFlags(log, cfgs, inProgressDate) {
-  const cfg  = cfgs[log.shift]
-  const late = log.status === 'late'
+  const hours = recordHours(log, cfgs[log.shift])
+  const late  = log.status === 'late'
   let overtime = false
-  if (cfg && log.date && log.timeOut?.toDate) {
-    overtime = log.timeOut.toDate() > getShiftWindow(cfg, log.date).end
+  if (hours && log.date && log.timeOut?.toDate) {
+    overtime = log.timeOut.toDate() > getShiftWindow(hours, log.date).end
   }
   // A record with no time-out is only "missing" once its shift day is over
   const missingOut = !!log.timeIn && !log.timeOut && log.date !== inProgressDate

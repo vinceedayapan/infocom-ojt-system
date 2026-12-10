@@ -674,6 +674,22 @@ html[data-theme]:not([data-theme="minimal-light"]) :is(.admin-dashboard, .modal-
 .att-status-badge.out    { color: var(--ad-mint-ink); background: var(--ad-mint); border-color: transparent; }
 .att-status-badge.absent { color: var(--danger);   background: var(--danger-soft); }
 
+/* Day under times (graveyard duties end the next day) + small flags */
+.att-day-tag { margin-top: 2px; font-size: 0.66rem; font-weight: 500; color: var(--ad-muted); }
+.att-sched-sub { margin-top: 3px; font-size: 0.62rem; color: var(--ad-muted); }
+.att-chip {
+  display: inline-block;
+  margin-top: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.62rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.att-chip--early { background: var(--ad-select);     color: var(--ad-teal); }
+.att-chip--under { background: var(--warn-soft);     color: var(--warn); }
+.att-chip--ot    { background: var(--overtime-soft); color: var(--overtime); }
+
 /* ── TASK TAGS ── */
 .priority-tag,
 .status-tag {
@@ -1003,6 +1019,126 @@ html[data-theme]:not([data-theme="minimal-light"]) :is(.admin-dashboard, .modal-
 .ro-edit-row label { width: 96px; margin: 0; flex-shrink: 0; }
 .ro-edit-row select { flex: 1; min-width: 0; }
 
+/* ── ROSTER: dates + adjusted cells ── */
+.ro-date {
+  display: block;
+  margin-top: 2px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--ad-ink);
+}
+.ro-cell--adj { background: var(--ad-card); color: var(--ad-ink); border: 1.5px dashed var(--ad-teal); }
+.ro-key--adj::before { background: transparent; border: 1.5px dashed var(--ad-teal); }
+
+/* ── SCHEDULE ADJUSTMENTS ── */
+.adj-list { display: flex; flex-direction: column; border-top: 1px solid var(--ad-line); }
+.adj-item {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 24px;
+  border-bottom: 1px solid var(--ad-line);
+}
+.adj-item:last-child { border-bottom: none; }
+.adj-item.is-past { opacity: 0.6; }
+.adj-main { flex: 1; min-width: 0; }
+.adj-top { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; }
+.adj-date { font-size: 0.74rem; color: var(--ad-muted); }
+.adj-hours { margin-top: 2px; font-size: 0.82rem; font-weight: 600; }
+.adj-was { font-weight: 400; color: var(--ad-muted); }
+.adj-note { margin-top: 2px; font-size: 0.74rem; color: var(--ad-muted); }
+
+.adj-two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.adj-base, .adj-preview { font-size: 0.78rem; color: var(--ad-muted); }
+.adj-preview { color: var(--ad-ink); }
+.adj-quick { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.adj-quick-label { font-size: 0.74rem; color: var(--ad-muted); }
+
+/* ── BELL + REQUESTS ── */
+.ad-actions { display: flex; align-items: center; gap: 10px; }
+.ad-bell {
+  position: relative;
+  width: 46px;
+  height: 46px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: var(--ad-navy);
+  color: var(--ad-on-navy);
+  border: none;
+  border-radius: 14px;
+  cursor: pointer;
+  transition: transform 0.12s;
+}
+.ad-bell:active { transform: scale(0.95); }
+.ad-bell-icon { display: flex; transform-origin: 50% 12%; }
+.ad-bell-badge {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  min-width: 21px;
+  height: 21px;
+  padding: 0 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--danger);
+  color: #fff;
+  border: 2px solid var(--ad-bg);
+  border-radius: 999px;
+  font-size: 0.64rem;
+  font-weight: 700;
+  line-height: 1;
+}
+.ad-tab-badge {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--danger);
+  color: #fff;
+  border-radius: 999px;
+  font-size: 0.62rem;
+  font-weight: 700;
+}
+@keyframes ad-ring {
+  0%, 100% { transform: rotate(0); }
+  15% { transform: rotate(14deg); }
+  30% { transform: rotate(-12deg); }
+  45% { transform: rotate(9deg); }
+  60% { transform: rotate(-6deg); }
+  75% { transform: rotate(3deg); }
+}
+.ad-bell.has-pending .ad-bell-icon { animation: ad-ring 0.8s ease-in-out 0.3s 1; }
+
+.req-list { display: flex; flex-direction: column; border-top: 1px solid var(--ad-line); }
+.req-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 18px 24px;
+  border-bottom: 1px solid var(--ad-line);
+}
+.req-card:last-child { border-bottom: none; }
+.req-head { display: flex; align-items: center; gap: 12px; }
+.req-who { flex: 1; min-width: 0; }
+.req-status { padding: 3px 10px; border-radius: 999px; font-size: 0.66rem; font-weight: 600; white-space: nowrap; }
+.req-status--approved { background: var(--ad-mint);      color: var(--ad-mint-ink); }
+.req-status--rejected { background: var(--danger-soft);  color: var(--danger); }
+.req-lines { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; background: var(--ad-tile); border-radius: 12px; }
+.req-line { font-size: 0.82rem; font-weight: 600; line-height: 1.5; }
+.req-reason { font-size: 0.8rem; line-height: 1.5; overflow-wrap: anywhere; }
+.req-reason span { margin-right: 8px; font-size: 0.66rem; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ad-muted); }
+.req-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.req-actions .btn-add { height: 36px; padding: 0 16px; }
+.req-actions .btn-icon { height: 36px; }
+.req-hint { font-size: 0.7rem; color: var(--ad-muted); }
+
 /* ══════════════════════════════════════════════════════
    MOTION — transform + opacity only, short and one-shot.
    Everything below is switched off for "reduce motion".
@@ -1117,6 +1253,9 @@ html[data-theme]:not([data-theme="minimal-light"]) :is(.admin-dashboard, .modal-
   .ro-legend { padding: 0 16px 12px; }
   .ro-grid { padding-left: 16px; padding-right: 16px; }
   .ro-edit-row label { width: 84px; }
+  .req-card { padding: 16px; }
+  .adj-item { padding: 14px 16px; flex-wrap: wrap; }
+  .adj-main { flex-basis: calc(100% - 100px); }
 }
 
 @media (max-width: 640px) {
