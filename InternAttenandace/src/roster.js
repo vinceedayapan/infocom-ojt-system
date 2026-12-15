@@ -44,12 +44,25 @@ export function getWeekSchedule(intern) {
   return week
 }
 
-// Admin only (enforced by the Firestore rules). Returns the cleaned week that was saved.
-export async function saveWeekSchedule(uid, week) {
+// The shift an intern mostly works, based on their duty days (rest days don't count).
+// On a tie the current shift wins, otherwise Morning > Mid > GY. No duty days -> the current shift.
+// This keeps the intern's main shift (shown in lists and next to their name) in step with the roster.
+export function dominantShift(week, currentShift) {
+  const counts = { morning: 0, mid: 0, gy: 0 }
+  DAYS.forEach(({ key }) => { if (counts[week?.[key]] !== undefined) counts[week[key]] += 1 })
+  const max = Math.max(counts.morning, counts.mid, counts.gy)
+  if (max === 0) return currentShift
+  if (counts[currentShift] === max) return currentShift
+  return SHIFT_KEYS.find(k => counts[k] === max)
+}
+
+// Admin only (enforced by the Firestore rules). Saves the week AND updates the intern's
+// main shift to match it. Returns the cleaned week that was saved.
+export async function saveWeekSchedule(uid, week, currentShift) {
   const clean = {}
   DAYS.forEach(({ key }) => {
     clean[key] = week[key] === 'rest' || SHIFT_KEYS.includes(week[key]) ? week[key] : 'rest'
   })
-  await updateDoc(doc(db, 'users', uid), { weekSchedule: clean })
+  await updateDoc(doc(db, 'users', uid), { weekSchedule: clean, shift: dominantShift(clean, currentShift) })
   return clean
 }

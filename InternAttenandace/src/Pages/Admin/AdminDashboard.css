@@ -786,7 +786,15 @@ html[data-theme]:not([data-theme="minimal-light"]) :is(.admin-dashboard, .modal-
 }
 .present-tooltip { display: none; top: calc(100% + 8px); left: 22px; z-index: 200; }
 .present-now-card:hover .present-tooltip,
-.present-now-card:focus-within .present-tooltip { display: block; }
+.present-now-card:focus-within .present-tooltip,
+.present-now-card.is-open .present-tooltip { display: block; }
+
+/* Lift the whole card above its neighbours while the list is showing, so the
+   "Active tasks" card can't cover it (it used to on phones) */
+.ad-metric.present-now-card { cursor: pointer; }
+.present-now-card:hover,
+.present-now-card:focus-within,
+.present-now-card.is-open { z-index: 30; }
 .members-tooltip { left: 0; bottom: calc(100% + 8px); z-index: 9999; pointer-events: none; }
 
 .present-tooltip-title {
@@ -1218,6 +1226,7 @@ html[data-theme]:not([data-theme="minimal-light"]) :is(.admin-dashboard, .modal-
 @media (max-width: 760px) {
   .ad-metrics { grid-template-columns: 1fr; gap: 12px; }
   .ad-metric { min-height: 0; }
+  .present-tooltip { left: 16px; right: 16px; min-width: 0; }
   .ad-tabs-hint { display: none; }
 
   .admin-card-header { padding: 18px 16px 14px; }

@@ -14,6 +14,7 @@ import {
 } from '../../schedule'
 import { DAYS, getWeekSchedule } from '../../roster'
 import { to12Hour } from './shiftUtils'
+import Dropdown from '../../components/Dropdown'
 
 const STATUS_TEXT = { pending: 'Waiting for approval', approved: 'Approved', rejected: 'Declined' }
 
@@ -218,11 +219,11 @@ function RosterRequestModal({ week, cfgs, onSend, onCancel }) {
           {DAYS.map(d => (
             <div className={`modal-field ro-edit-row ${draft[d.key] !== week[d.key] ? 'is-changed' : ''}`} key={d.key}>
               <label htmlFor={`rq-${d.key}`}>{d.long}</label>
-              <select id={`rq-${d.key}`} value={draft[d.key]} onChange={e => setDraft(prev => ({ ...prev, [d.key]: e.target.value }))}>
-                {['rest', 'morning', 'mid', 'gy'].map(v => (
-                  <option key={v} value={v}>{shiftLabel(v, cfgs)}{v === week[d.key] ? ' · current' : ''}</option>
-                ))}
-              </select>
+              <Dropdown
+                id={`rq-${d.key}`} value={draft[d.key]}
+                onChange={v => setDraft(prev => ({ ...prev, [d.key]: v }))}
+                options={['rest', 'morning', 'mid', 'gy'].map(v => ({ value: v, label: `${shiftLabel(v, cfgs)}${v === week[d.key] ? ' · current' : ''}` }))}
+              />
             </div>
           ))}
           <div className="modal-field">

@@ -6,10 +6,12 @@ import {
   getAllTasks, assignTask, assignGroupTask, deleteTask,
   getAttendanceLogs, getTodayAttendance, logoutUser, changePassword, resetInternPassword,
   getShiftSettings, saveShiftSettings, editAttendanceRecord,
-  getAllAttendanceInRange, updateInternShift
+  getAllAttendanceInRange
 } from '../../firebase'
 import { toLocalDate, addDays, shiftTime, resolveSchedule, getAdjustmentsInRange, saveAdjustments, deleteAdjustments, getRecordTiming, subscribeAllRequests, approveScheduleRequest, rejectScheduleRequest, describeRequest, cleanRosterChanges } from '../../schedule'
-import { DAYS, getWeekSchedule, hasSavedSchedule, saveWeekSchedule } from '../../roster'
+import { DAYS, getWeekSchedule, hasSavedSchedule, saveWeekSchedule, dominantShift } from '../../roster'
+import Dropdown from '../../components/Dropdown'
+import { subscribeAllTasks } from '../../tasks'
 import { getAnnouncements, createAnnouncement, deleteAnnouncement, ANNOUNCEMENT_LIMITS } from '../../announcements'
 
 // ── Helpers ──
@@ -68,6 +70,12 @@ function recordHours(rec, cfg) {
   if (rec?.schedStart && rec?.schedEnd) return { start: rec.schedStart, end: rec.schedEnd }
   return cfg ? { start: cfg.start, end: cfg.end } : null
 }
+const PRIORITY_OPTIONS = [
+  { value: 'high', label: 'High' },
+  { value: 'medium', label: 'Medium' },
+  { value: 'low', label: 'Low' },
+]
+
 // ── Icons ──
 function Icon({ size = 16, children }) {
   return (
@@ -266,11 +274,8 @@ function AddInternModal({ onAdd, onCancel, shiftSettings }) {
         <div className="modal-field"><label>Required OJT Hours</label><input name="hoursRequired" type="number" value={form.hoursRequired} onChange={handleChange} /></div>
         <div className="modal-field">
           <label>Shift</label>
-          <select name="shift" value={form.shift} onChange={handleChange}>
-            <option value="morning">{shiftLabel('morning')}</option>
-            <option value="mid">{shiftLabel('mid')}</option>
-            <option value="gy">{shiftLabel('gy')}</option>
-          </select>
+          <Dropdown ariaLabel="Shift" value={form.shift} onChange={v => setForm(p => ({ ...p, shift: v }))}
+            options={['morning', 'mid', 'gy'].map(k => ({ value: k, label: shiftLabel(k) }))} />
         </div>
         {error && <div style={{ color: '#ff5f57', fontSize: '0.75rem', padding: '8px 0' }}>{error}</div>}
         <div className="modal-actions">
@@ -286,10 +291,18 @@ function AddInternModal({ onAdd, onCancel, shiftSettings }) {
 function AssignSoloModal({ interns, onAssign, onCancel }) {
   const [form, setForm] = useState({ internUid: interns[0]?.uid || '', title: '', desc: '', priority: 'medium' })
   const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
   const handleChange = e => setForm(p => ({ ...p, [e.target.name]: e.target.value }))
   const handleSubmit = async (e) => {
-    e.preventDefault(); setLoading(true)
-    await onAssign(form); setLoading(false)
+    e.preventDefault(); setLoading(true); setError('')
+    try {
+      await onAssign(form)
+    } catch (err) {
+      console.error(err)
+      setError('Could not assign the task. Check your connection and try again.')
+    } finally {
+      setLoading(false)
+    }
   }
   return (
     <div className="modal-overlay"><div className="modal">
@@ -298,18 +311,16 @@ function AssignSoloModal({ interns, onAssign, onCancel }) {
       <form className="modal-form" onSubmit={handleSubmit}>
         <div className="modal-field">
           <label>Assign To</label>
-          <select name="internUid" value={form.internUid} onChange={handleChange}>
-            {interns.map(i => <option key={i.uid} value={i.uid}>{i.name}</option>)}
-          </select>
+          <Dropdown ariaLabel="Assign to" value={form.internUid} onChange={v => setForm(p => ({ ...p, internUid: v }))}
+            options={interns.map(i => ({ value: i.uid, label: i.name }))} />
         </div>
         <div className="modal-field"><label>Task Title</label><input name="title" placeholder="e.g. Fix login bug" value={form.title} onChange={handleChange} required /></div>
         <div className="modal-field"><label>Description</label><textarea name="desc" placeholder="Task details... (full instructions, context, deliverables)" value={form.desc} onChange={handleChange} rows={5} style={{ resize: 'vertical', minHeight: 110 }} /></div>
         <div className="modal-field">
           <label>Priority</label>
-          <select name="priority" value={form.priority} onChange={handleChange}>
-            <option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option>
-          </select>
+          <Dropdown ariaLabel="Priority" value={form.priority} onChange={v => setForm(p => ({ ...p, priority: v }))} options={PRIORITY_OPTIONS} />
         </div>
+        {error && <div className="modal-error" role="alert">{error}</div>}
         <div className="modal-actions">
           <button type="button" className="btn-modal-cancel" onClick={onCancel}>Cancel</button>
           <button type="submit" className="btn-modal-confirm" disabled={loading}>{loading ? 'Assigning...' : 'Assign Task'}</button>
@@ -345,9 +356,15 @@ function AssignGroupModal({ interns, onAssign, onCancel }) {
     e.preventDefault()
     if (memberUids.length < 2) { setError('A group task needs at least 2 members.'); return }
     if (!leaderUid) { setError('Please select a group leader.'); return }
-    setLoading(true)
-    await onAssign({ title, desc, priority, leaderUid, memberUids })
-    setLoading(false)
+    setLoading(true); setError('')
+    try {
+      await onAssign({ title, desc, priority, leaderUid, memberUids })
+    } catch (err) {
+      console.error(err)
+      setError('Could not assign the task. Check your connection and try again.')
+    } finally {
+      setLoading(false)
+    }
   }
 
   return (
@@ -359,9 +376,7 @@ function AssignGroupModal({ interns, onAssign, onCancel }) {
         <div className="modal-field"><label>Description</label><textarea placeholder="Task details... (full instructions, context, deliverables)" value={desc} onChange={e => setDesc(e.target.value)} rows={5} style={{ resize: 'vertical', minHeight: 110 }} /></div>
         <div className="modal-field">
           <label>Priority</label>
-          <select value={priority} onChange={e => setPriority(e.target.value)}>
-            <option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option>
-          </select>
+          <Dropdown ariaLabel="Priority" value={priority} onChange={setPriority} options={PRIORITY_OPTIONS} />
         </div>
 
         {/* Member picker */}
@@ -386,11 +401,8 @@ function AssignGroupModal({ interns, onAssign, onCancel }) {
         {memberUids.length > 0 && (
           <div className="modal-field">
             <label>Group Leader</label>
-            <select value={leaderUid} onChange={e => handleLeaderChange(e.target.value)}>
-              {interns.filter(i => memberUids.includes(i.uid)).map(i => (
-                <option key={i.uid} value={i.uid}>{i.name}</option>
-              ))}
-            </select>
+            <Dropdown ariaLabel="Group leader" value={leaderUid} onChange={handleLeaderChange}
+              options={interns.filter(i => memberUids.includes(i.uid)).map(i => ({ value: i.uid, label: i.name }))} />
           </div>
         )}
 
@@ -1134,7 +1146,7 @@ function RosterCard({ interns, shiftSettings, adjustments = [], onSaved }) {
           shiftSettings={shiftSettings}
           onCancel={() => setEditing(null)}
           onSave={async (week) => {
-            const saved = await saveWeekSchedule(editing.uid, week)
+            const saved = await saveWeekSchedule(editing.uid, week, editing.shift)
             onSaved(editing.uid, saved)
             setEditing(null)
           }}
@@ -1155,6 +1167,7 @@ function EditRosterModal({ intern, shiftSettings, onSave, onCancel }) {
     return `${sc.label} (${to12Hour(sc.start)} – ${to12Hour(sc.end)})`
   }
   const setDay = (key, value) => setWeek(prev => ({ ...prev, [key]: value }))
+  const dayOptions = [{ value: 'rest', label: 'Rest day' }, ...['morning', 'mid', 'gy'].map(k => ({ value: k, label: label(k) }))]
   const preset = (fn) => setWeek(Object.fromEntries(DAYS.map(d => [d.key, fn(d.key)])))
 
   const handleSave = async () => {
@@ -1182,12 +1195,7 @@ function EditRosterModal({ intern, shiftSettings, onSave, onCancel }) {
         {DAYS.map(d => (
           <div className="modal-field ro-edit-row" key={d.key}>
             <label htmlFor={`ro-${d.key}`}>{d.long}</label>
-            <select id={`ro-${d.key}`} value={week[d.key]} onChange={e => setDay(d.key, e.target.value)}>
-              <option value="rest">Rest day</option>
-              <option value="morning">{label('morning')}</option>
-              <option value="mid">{label('mid')}</option>
-              <option value="gy">{label('gy')}</option>
-            </select>
+            <Dropdown id={`ro-${d.key}`} value={week[d.key]} onChange={v => setDay(d.key, v)} options={dayOptions} />
           </div>
         ))}
         {error && <div className="modal-error" role="alert">{error}</div>}
@@ -1394,10 +1402,8 @@ function AddAdjustmentModal({ interns, shiftSettings, onSave, onCancel }) {
       <div className="modal-form">
         <div className="modal-field">
           <label htmlFor="adj-intern">Intern</label>
-          <select id="adj-intern" value={uid} onChange={e => pickIntern(e.target.value)}>
-            <option value="">Select an intern…</option>
-            {sortedInterns.map(i => <option key={i.uid} value={i.uid}>{i.name}</option>)}
-          </select>
+          <Dropdown id="adj-intern" value={uid} onChange={pickIntern} placeholder="Select an intern…"
+            options={sortedInterns.map(i => ({ value: i.uid, label: i.name }))} />
         </div>
 
         <div className="adj-two">
@@ -1479,7 +1485,7 @@ function ScheduleTab({ interns, setInterns, shiftSettings, onSaveShiftSettings }
         interns={interns}
         shiftSettings={shiftSettings}
         adjustments={adjustments}
-        onSaved={(uid, week) => setInterns(prev => prev.map(i => i.uid === uid ? { ...i, weekSchedule: week } : i))}
+        onSaved={(uid, week) => setInterns(prev => prev.map(i => i.uid === uid ? { ...i, weekSchedule: week, shift: dominantShift(week, i.shift) } : i))}
       />
       <AdjustmentsCard
         interns={interns}
@@ -1585,52 +1591,6 @@ function RequestsTab({ requests, loaded, interns, shiftSettings, onApprove, onRe
         </div>
       )}
     </div>
-  )
-}
-
-function EditScheduleModal({ intern, shiftSettings, onSave, onCancel }) {
-  const [shift, setShift] = useState(intern.shift || 'morning')
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState('')
-
-  const label = (key) => {
-    const sc = shiftSettings[key]
-    return `${sc.label} (${to12Hour(sc.start)} – ${to12Hour(sc.end)})`
-  }
-
-  const handleSave = async () => {
-    setLoading(true); setError('')
-    try {
-      await onSave(shift)
-    } catch (err) {
-      console.error(err)
-      setError('Could not update the schedule. Please try again.')
-      setLoading(false)
-    }
-  }
-
-  return (
-    <div className="modal-overlay"><div className="modal">
-      <div className="modal-title">Edit Schedule</div>
-      <div className="modal-sub">Choose a shift for <strong>{intern.name}</strong>.</div>
-      <div className="modal-form">
-        <div className="modal-field">
-          <label>Shift</label>
-          <select value={shift} onChange={e => setShift(e.target.value)}>
-            <option value="morning">{label('morning')}</option>
-            <option value="mid">{label('mid')}</option>
-            <option value="gy">{label('gy')}</option>
-          </select>
-        </div>
-        {error && <div className="modal-error" role="alert">{error}</div>}
-        <div className="modal-actions">
-          <button type="button" className="btn-modal-cancel" onClick={onCancel}>Cancel</button>
-          <button type="button" className="btn-modal-confirm" onClick={handleSave} disabled={loading || shift === intern.shift}>
-            {loading ? 'Saving…' : 'Save'}
-          </button>
-        </div>
-      </div>
-    </div></div>
   )
 }
 
@@ -1859,6 +1819,8 @@ export default function AdminDashboard({ user, onLogout }) {
   const [requests, setRequests] = useState([])
   const [reqLoaded, setReqLoaded] = useState(false)
   const menuRef = useRef(null)
+  const presentRef = useRef(null)
+  const [presentOpen, setPresentOpen] = useState(false)
   const menuBtnRef = useRef(null)
   const [resetPasswordIntern, setResetPasswordIntern] = useState(null)
   const [selectedIntern, setSelectedIntern] = useState(null)
@@ -1887,6 +1849,9 @@ export default function AdminDashboard({ user, onLogout }) {
       .catch(console.error)
       .finally(() => setLoadingData(false))
   }, [])
+
+  // Tasks stay live: a student changing a status (or another admin assigning) shows up instantly
+  useEffect(() => subscribeAllTasks((list) => setTasks(list), console.error), [])
 
   useEffect(() => {
     if (!viewingAttendance) return
@@ -1955,13 +1920,18 @@ export default function AdminDashboard({ user, onLogout }) {
 
   const handleLogout = async () => { await logoutUser(); onLogout() }
 
-  const handleChangeShift = async (shift) => {
-    const target = selectedIntern
-    await updateInternShift(target.uid, shift)
-    setInterns(prev => prev.map(i => i.uid === target.uid ? { ...i, shift } : i))
-    setSelectedIntern({ ...target, shift })
-    setModal(null)
-  }
+  // "Present now": tap/click opens the list of who is in (hover works too); tap outside or Esc closes it
+  useEffect(() => {
+    if (!presentOpen) return
+    const onPointer = (e) => { if (presentRef.current && !presentRef.current.contains(e.target)) setPresentOpen(false) }
+    const onKey = (e) => { if (e.key === 'Escape') setPresentOpen(false) }
+    document.addEventListener('pointerdown', onPointer)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('pointerdown', onPointer)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [presentOpen])
 
   // Live schedule requests from interns (the bell + Requests tab update the moment one arrives)
   useEffect(() => {
@@ -1974,14 +1944,16 @@ export default function AdminDashboard({ user, onLogout }) {
 
   const handleApproveRequest = async (req) => {
     let week = null
+    let currentShift
     if (req.kind === 'roster') {
       const intern = interns.find(i => i.uid === req.uid)
       if (!intern) throw new Error('This intern no longer exists.')
+      currentShift = intern.shift
       // apply only the requested days on top of their CURRENT roster
       week = { ...getWeekSchedule(intern), ...cleanRosterChanges(req.changes) }
     }
-    await approveScheduleRequest(req, week)
-    if (week) setInterns(prev => prev.map(i => i.uid === req.uid ? { ...i, weekSchedule: week } : i))
+    await approveScheduleRequest(req, week, currentShift)
+    if (week) setInterns(prev => prev.map(i => i.uid === req.uid ? { ...i, weekSchedule: week, shift: dominantShift(week, i.shift) } : i))
   }
 
   // Phone menu: close on outside tap or Escape, arrow keys move between items
@@ -2033,10 +2005,7 @@ export default function AdminDashboard({ user, onLogout }) {
       {modal === 'download-excel-intern' && viewingAttendance && (
         <DownloadInternExcelModal intern={viewingAttendance} logs={attendanceLogs} onCancel={() => setModal(null)} />
       )}
-      {modal === 'edit-schedule' && selectedIntern && (
-        <EditScheduleModal intern={selectedIntern} shiftSettings={shiftSettings} onSave={handleChangeShift} onCancel={() => setModal(null)} />
-      )}
-      {showTheme && <ThemePicker onClose={() => setShowTheme(false)} />}
+            {showTheme && <ThemePicker onClose={() => setShowTheme(false)} />}
       {showChangePw && <AdminChangePwModal onClose={() => setShowChangePw(false)} />}
       {resetPasswordIntern && <ResetInternPasswordModal intern={resetPasswordIntern} onClose={() => setResetPasswordIntern(null)} />}
 
@@ -2109,7 +2078,11 @@ export default function AdminDashboard({ user, onLogout }) {
           </div>
 
           {/* Present Now — hover shows who is in */}
-          <div className="ad-metric present-now-card">
+          <div
+            ref={presentRef}
+            className={`ad-metric present-now-card ${presentOpen ? 'is-open' : ''}`}
+            onClick={() => setPresentOpen(o => !o)}
+          >
             <div className="ad-metric-top">
               <span className="ad-metric-label">Present now</span>
               <span className="ad-metric-icon"><ClockIconLg /></span>
@@ -2290,15 +2263,6 @@ export default function AdminDashboard({ user, onLogout }) {
                           </>}
                     </span>
                     <div className="intern-footer-actions">
-                      <button type="button" className="footer-action" disabled={!hasSelection}
-                        onClick={() => { setViewingAttendance(selectedIntern); setTab('attendance') }}>
-                        <CalendarCheckIcon /> Attendance
-                      </button>
-                      <span className="footer-sep" aria-hidden="true" />
-                      <button type="button" className="footer-action" disabled={!hasSelection} onClick={() => setModal('edit-schedule')}>
-                        <ClockIcon /> Edit schedule
-                      </button>
-                      <span className="footer-sep" aria-hidden="true" />
                       <button type="button" className="footer-action" disabled={!hasSelection} onClick={() => setResetPasswordIntern(selectedIntern)}>
                         <KeyIcon /> Reset password
                       </button>
@@ -2476,21 +2440,15 @@ export default function AdminDashboard({ user, onLogout }) {
                     </button>
                     <div className="assign-intern-select">
                       <span style={{ fontSize: '0.72rem', color: 'var(--muted)' }}>🔍 Intern:</span>
-                      <select className="assign-select" value={viewingAttendance?.uid || ''}
-                        onChange={e => setViewingAttendance(e.target.value ? interns.find(i => i.uid === e.target.value) : null)}>
-                        <option value="">All Interns</option>
-                        {interns.map(i => <option key={i.uid} value={i.uid}>{i.name}</option>)}
-                      </select>
+                      <Dropdown variant="compact" ariaLabel="Intern" value={viewingAttendance?.uid || ''}
+                        onChange={v => setViewingAttendance(v ? interns.find(i => i.uid === v) : null)}
+                        options={[{ value: '', label: 'All Interns' }, ...interns.map(i => ({ value: i.uid, label: i.name }))]} />
                     </div>
                     {viewingAttendance && (
                       <div className="assign-intern-select">
                         <span style={{ fontSize: '0.72rem', color: 'var(--muted)' }}>📅 Month:</span>
-                        <select className="assign-select" value={selectedMonth} onChange={e => setSelectedMonth(e.target.value)}>
-                          <option value="all">All Time</option>
-                          {getAvailableMonths(attendanceLogs).map(m => (
-                            <option key={m} value={m}>{monthLabel(m)}</option>
-                          ))}
-                        </select>
+                        <Dropdown variant="compact" ariaLabel="Month" value={selectedMonth} onChange={setSelectedMonth}
+                          options={[{ value: 'all', label: 'All Time' }, ...getAvailableMonths(attendanceLogs).map(m => ({ value: m, label: monthLabel(m) }))]} />
                       </div>
                     )}
                   </div>
@@ -2522,10 +2480,8 @@ export default function AdminDashboard({ user, onLogout }) {
                       {/* Month filter for all-logs view */}
                       <div className="att-month-filter-row" style={{ padding: '12px 20px', borderBottom: '1px solid var(--border)', display: 'flex', alignItems: 'center', gap: 10 }}>
                         <span style={{ fontSize: '0.72rem', color: 'var(--muted)' }}>📅 Month:</span>
-                        <select className="assign-select" value={allLogsMonth} onChange={e => setAllLogsMonth(e.target.value)}>
-                          <option value="all">All Time</option>
-                          {availMonths.map(m => <option key={m} value={m}>{monthLabel(m)}</option>)}
-                        </select>
+                        <Dropdown variant="compact" ariaLabel="Month" value={allLogsMonth} onChange={setAllLogsMonth}
+                          options={[{ value: 'all', label: 'All Time' }, ...availMonths.map(m => ({ value: m, label: monthLabel(m) }))]} />
                         <span style={{ fontSize: '0.7rem', color: 'var(--muted)', marginLeft: 'auto' }}>
                           Click any intern to view their full history
                         </span>

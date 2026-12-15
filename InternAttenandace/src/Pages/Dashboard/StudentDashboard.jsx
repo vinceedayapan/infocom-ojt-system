@@ -2,9 +2,11 @@ import { useState, useEffect, useLayoutEffect, useRef } from 'react'
 import { flushSync } from 'react-dom'
 import './StudentDashboard.css'
 import { formatLog, getAvailableMonths, monthLabel, sumMinutes, formatHours, downloadMyExcel } from './attendanceUtils'
-import { getAttendanceLogs, getTasksForInternAll, updateTaskStatus, getUser, getShiftSettings, logoutUser, changePassword } from '../../firebase'
+import { getAttendanceLogs, updateTaskStatus, getUser, getShiftSettings, logoutUser, changePassword } from '../../firebase'
 import { getAdjustmentsFor, timeInScheduled, timeOutScheduled, resolveSchedule, pickActiveDate, toLocalDate, addDays, getRecordTiming, OVERTIME_MINUTES, subscribeMyRequests, subscribeProfile } from '../../schedule'
 import ScheduleSheet from './ScheduleSheet'
+import Dropdown from '../../components/Dropdown'
+import { subscribeMyTasks } from '../../tasks'
 import ThemePicker from '../../components/ThemePicker'
 import { subscribeAnnouncements, formatAnnouncementDate } from '../../announcements'
 import { DEFAULT_SHIFTS, to12Hour, formatMinutes, getShiftWindow, getLateAt, lateMinutes, getLogFlags, friendlyTimeError } from './shiftUtils'
@@ -80,6 +82,11 @@ function CountUp({ value, duration = 700 }) {
   return <>{String(Number(display.toFixed(2)))}</>
 }
 
+const STATUS_OPTIONS = [
+  { value: 'pending', label: 'Pending' },
+  { value: 'in-progress', label: 'In Progress' },
+  { value: 'done', label: 'Done' },
+]
 const STATUS_LABELS   = { pending: 'Pending', 'in-progress': 'In Progress', done: 'Done' }
 const PRIORITY_LABELS = { high: 'High', medium: 'Medium', low: 'Low' }
 const SHIFT_LABELS    = { morning: 'Morning Shift', mid: 'Mid Shift', gy: 'GY Shift' }
@@ -127,9 +134,6 @@ const ArrowUpIcon = () => (
 )
 const ArrowLeftIcon = () => (
   <Icon size={15}><path d="M19 12H5" /><path d="m12 19-7-7 7-7" /></Icon>
-)
-const ChevronDownIcon = () => (
-  <Icon size={14}><path d="m6 9 6 6 6-6" /></Icon>
 )
 const DownloadIcon = () => (
   <Icon><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><path d="m7 10 5 5 5-5" /><path d="M12 15V3" /></Icon>
@@ -196,19 +200,10 @@ function FullTaskRow({ task, uid, onStatusChange }) {
 
       <div className="sd-task-side">
         {canUpdate ? (
-          <span className="sd-select-wrap">
-            <select
-              className="sd-select"
-              value={task.status}
-              onChange={e => onStatusChange(task.id, e.target.value)}
-              aria-label={`Status for ${task.title}`}
-            >
-              <option value="pending">Pending</option>
-              <option value="in-progress">In Progress</option>
-              <option value="done">Done</option>
-            </select>
-            <span className="sd-select-chev"><ChevronDownIcon /></span>
-          </span>
+          <Dropdown
+            variant="pill" ariaLabel={`Status for ${task.title}`}
+            value={task.status} onChange={v => onStatusChange(task.id, v)} options={STATUS_OPTIONS}
+          />
         ) : (
           <>
             <span className="sd-chip">{STATUS_LABELS[task.status] || task.status}</span>
@@ -312,6 +307,7 @@ export default function StudentDashboard({ user, onLogout }) {
   const [tasks, setTasks]               = useState([])
   const [logsLoading, setLogsLoading]   = useState(true)
   const [tasksLoading, setTasksLoading] = useState(true)
+  const [tasksError, setTasksError]     = useState(false)
   const [loadingIn, setLoadingIn]       = useState(false)
   const [loadingOut, setLoadingOut]     = useState(false)
   const [error, setError]               = useState('')
@@ -338,6 +334,7 @@ export default function StudentDashboard({ user, onLogout }) {
   const gridRef         = useRef(null)
   const menuRef         = useRef(null)
   const seenStatus      = useRef(null)
+  const seenTaskIds     = useRef(null)
   const bellRef         = useRef(null)
   const sheetCloseRef   = useRef(null)
   const sheetListRef    = useRef(null)
@@ -369,8 +366,30 @@ export default function StudentDashboard({ user, onLogout }) {
       .then(setLogs)
       .catch(console.error)
       .finally(() => setLogsLoading(false))
+  }, [user?.uid])
 
-    getTasksForInternAll(user.uid).then(setTasks).catch(console.error).finally(() => setTasksLoading(false))
+  // Tasks, LIVE: a task the admin assigns (solo or group) appears right away, with a toast.
+  // (Before, tasks were loaded only once when the page opened, so new ones needed a refresh.)
+  useEffect(() => {
+    if (!user?.uid) return
+    return subscribeMyTasks(
+      user.uid,
+      (list) => {
+        if (seenTaskIds.current) {
+          const fresh = list.filter(t => !seenTaskIds.current.has(t.id))
+          if (fresh.length > 0) {
+            setToast({
+              tone: 'ok',
+              text: fresh.length === 1 ? `New task: ${fresh[0].title}` : `${fresh.length} new tasks were assigned to you.`,
+            })
+          }
+        }
+        seenTaskIds.current = new Set(list.map(t => t.id))
+        setTasks(list)
+        setTasksLoading(false)
+      },
+      (err) => { console.error(err); setTasksError(true); setTasksLoading(false) },
+    )
   }, [user?.uid])
 
   // Live copy of this intern's shift + weekly roster (updates the moment an admin approves a change)
@@ -902,16 +921,10 @@ export default function StudentDashboard({ user, onLogout }) {
                     </div>
                     <div className="sd-att-stat sd-att-stat--filter">
                       <label className="sd-att-stat-label" htmlFor="sd-att-month">Filter</label>
-                      <span className="sd-att-select-wrap">
-                        <select
-                          id="sd-att-month" className="sd-att-select"
-                          value={attMonth} onChange={e => setAttMonth(e.target.value)}
-                        >
-                          <option value="all">All time</option>
-                          {availableMonths.map(m => <option key={m} value={m}>{monthLabel(m)}</option>)}
-                        </select>
-                        <span className="sd-att-chev"><ChevronDownIcon /></span>
-                      </span>
+                      <Dropdown
+                        id="sd-att-month" variant="navy" value={attMonth} onChange={setAttMonth}
+                        options={[{ value: 'all', label: 'All time' }, ...availableMonths.map(m => ({ value: m, label: monthLabel(m) }))]}
+                      />
                     </div>
                   </div>
 
@@ -1054,6 +1067,7 @@ export default function StudentDashboard({ user, onLogout }) {
                 </div>
               )}
 
+              {tasksError && <div className="sd-alert sd-alert--tight" role="alert">Some tasks couldn’t be loaded. Check your connection and refresh the page.</div>}
               {taskError && <div className="sd-alert sd-alert--tight" role="alert">{taskError}</div>}
 
               <div className="sd-task-list">

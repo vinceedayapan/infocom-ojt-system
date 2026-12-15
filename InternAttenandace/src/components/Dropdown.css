@@ -1,0 +1,134 @@
+/* Custom dropdown — see Dropdown.jsx.
+   Colours follow the screen it is placed in: admin (--ad-*), student (--sd-*) or, inside the
+   shared popups, the popup's own colours. Falls back to the theme colours otherwise. */
+
+.dd {
+  --dd-card:       var(--ad-card, var(--sd-card, var(--surface, #ffffff)));
+  --dd-tile:       var(--ad-tile, var(--sd-tile, var(--surface2, #f5f7fb)));
+  --dd-line:       var(--ad-line, var(--sd-line, var(--border, #dbe2ea)));
+  --dd-ink:        var(--ad-ink, var(--sd-ink, var(--text, #0f2f57)));
+  --dd-muted:      var(--ad-muted, var(--sd-muted, var(--muted, #5b6b82)));
+  --dd-primary:    var(--ad-primary, var(--sd-primary, var(--accent, #0f2f57)));
+  --dd-pill:       var(--sd-pill, var(--ad-mint, #d5f1ea));
+  --dd-pill-ink:   var(--sd-pill-ink, var(--ad-mint-ink, #0f2f57));
+  --dd-on-navy:    var(--sd-on-navy, var(--ad-on-navy, #ffffff));
+
+  position: relative;
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  font-family: inherit;
+}
+
+/* ── Trigger (the closed dropdown) ── */
+.dd-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  height: 42px;
+  padding: 0 12px;
+  background: var(--dd-card);
+  color: var(--dd-ink);
+  border: 1px solid var(--dd-line);
+  border-radius: 10px;
+  font: inherit;
+  font-size: 0.85rem;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s, box-shadow 0.15s, background 0.15s;
+}
+.dd-trigger:hover:not(:disabled) { border-color: var(--dd-muted); }
+.dd.is-open .dd-trigger,
+.dd-trigger:focus-visible {
+  border-color: var(--dd-primary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--dd-primary) 14%, transparent);
+  outline: none;
+}
+.dd-trigger:disabled { opacity: 0.55; cursor: not-allowed; }
+.dd-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dd-value.is-placeholder { color: var(--dd-muted); }
+.dd-chev { display: flex; flex-shrink: 0; color: var(--dd-muted); transition: transform 0.15s; }
+.dd.is-open .dd-chev { transform: rotate(180deg); }
+
+/* ── Variants ── */
+/* Small filter in a toolbar or card header */
+.dd--compact { display: inline-flex; width: auto; min-width: 150px; }
+.dd--compact .dd-trigger { height: 34px; padding: 0 10px; font-size: 0.78rem; font-weight: 600; background: var(--dd-tile); }
+
+/* Status chip (task status) */
+.dd--pill { display: inline-flex; width: auto; }
+.dd--pill .dd-trigger {
+  height: 32px;
+  padding: 0 10px 0 14px;
+  background: var(--dd-pill);
+  color: var(--dd-pill-ink);
+  border-color: transparent;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+.dd--pill .dd-trigger:hover:not(:disabled) { border-color: transparent; filter: brightness(0.97); }
+.dd--pill .dd-chev { color: inherit; }
+
+/* On a dark (navy) card */
+.dd--navy .dd-trigger {
+  height: 38px;
+  background: rgba(255, 255, 255, 0.12);
+  color: var(--dd-on-navy);
+  border-color: transparent;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+.dd--navy .dd-trigger:hover:not(:disabled) { border-color: transparent; background: rgba(255, 255, 255, 0.18); }
+.dd--navy .dd-chev, .dd--navy .dd-value.is-placeholder { color: inherit; }
+
+/* Inside the roster / request day rows: fill the remaining width */
+.ro-edit-row .dd { flex: 1; min-width: 0; }
+
+/* ── The open list ── */
+.dd-menu {
+  position: fixed;
+  z-index: 2000;
+  max-width: calc(100vw - 16px);
+  margin: 0;
+  padding: 6px;
+  list-style: none;
+  overflow-y: auto;
+  background: var(--dd-card);
+  color: var(--dd-ink);
+  border: 1px solid var(--dd-line);
+  border-radius: 12px;
+  box-shadow: 0 14px 34px rgba(8, 25, 48, 0.18);
+  font-size: 0.82rem;
+  animation: dd-pop 0.14s ease-out;
+}
+@keyframes dd-pop {
+  from { opacity: 0; transform: translateY(-4px); }
+  to   { opacity: 1; transform: none; }
+}
+.dd-opt {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 38px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  user-select: none;
+}
+.dd-opt.is-active { background: var(--dd-tile); }
+.dd-opt.is-selected { font-weight: 600; }
+.dd-opt-label { min-width: 0; overflow-wrap: anywhere; }
+.dd-check { display: flex; flex-shrink: 0; color: var(--dd-primary); }
+.dd-opt[aria-disabled='true'] { opacity: 0.45; cursor: not-allowed; }
+
+@media (pointer: coarse) {
+  .dd-opt { min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dd-menu { animation: none; }
+  .dd-trigger, .dd-chev { transition: none; }
+}

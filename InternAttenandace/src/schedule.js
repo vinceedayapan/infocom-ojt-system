@@ -18,6 +18,7 @@ import {
   addDoc, onSnapshot, writeBatch, Timestamp, serverTimestamp,
 } from 'firebase/firestore'
 import { auth, db, getShiftSettings, updateHours } from './firebase'
+import { dominantShift } from './roster'
 
 const ADJ = 'scheduleAdjustments'
 
@@ -348,13 +349,14 @@ export function subscribeProfile(uid, onData, onError) {
     (err) => { if (onError) onError(err) })
 }
 
-// Admin: approve. `newWeek` is the full weekly roster to save (for 'roster' requests).
-export async function approveScheduleRequest(req, newWeek) {
+// Admin: approve. `newWeek` is the full weekly roster to save (for 'roster' requests);
+// `currentShift` is the intern's present main shift (it follows the roster, see dominantShift).
+export async function approveScheduleRequest(req, newWeek, currentShift) {
   const adminUid = auth.currentUser?.uid
   if (!adminUid) throw new Error('You must be signed in.')
   const batch = writeBatch(db)
   if (req.kind === 'roster') {
-    batch.update(doc(db, 'users', req.uid), { weekSchedule: newWeek })
+    batch.update(doc(db, 'users', req.uid), { weekSchedule: newWeek, shift: dominantShift(newWeek, currentShift) })
   } else {
     batch.set(doc(db, ADJ, `${req.uid}_${req.date}`), {
       uid: req.uid, date: req.date, start: req.start, end: req.end,
