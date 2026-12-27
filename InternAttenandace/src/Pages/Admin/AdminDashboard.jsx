@@ -1,16 +1,17 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, useMemo } from 'react'
 import './AdminDashboard.css'
 import ThemePicker from '../../components/ThemePicker'
 import {
   getAllInterns, addIntern, removeIntern,
   getAllTasks, assignTask, assignGroupTask, deleteTask,
-  getAttendanceLogs, getTodayAttendance, logoutUser, changePassword, resetInternPassword,
+  getAttendanceLogs, getTodayAttendance, changePassword, resetInternPassword,
   getShiftSettings, saveShiftSettings, editAttendanceRecord,
   getAllAttendanceInRange
 } from '../../firebase'
 import { toLocalDate, addDays, shiftTime, resolveSchedule, getAdjustmentsInRange, saveAdjustments, deleteAdjustments, getRecordTiming, subscribeAllRequests, approveScheduleRequest, rejectScheduleRequest, describeRequest, cleanRosterChanges } from '../../schedule'
 import { DAYS, getWeekSchedule, hasSavedSchedule, saveWeekSchedule, dominantShift } from '../../roster'
 import Dropdown from '../../components/Dropdown'
+import { creditedMinutes, totalCreditedMinutes, durationText } from '../../hours'
 import { subscribeAllTasks } from '../../tasks'
 import { getAnnouncements, createAnnouncement, deleteAnnouncement, ANNOUNCEMENT_LIMITS } from '../../announcements'
 
@@ -39,7 +40,7 @@ function formatLog(log) {
   const timeInStr = log.timeIn?.toDate ? log.timeIn.toDate().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true }) : '—'
   const timeOutStr = log.timeOut?.toDate ? log.timeOut.toDate().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true }) : '—'
   const dateStr = log.date ? new Date(log.date + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', weekday: 'short' }) : '—'
-  return { date: dateStr, timeIn: timeInStr, timeOut: timeOutStr, duration: log.duration || '—', timeInDay: dayLabel(log.timeIn), timeOutDay: dayLabel(log.timeOut) }
+  return { date: dateStr, timeIn: timeInStr, timeOut: timeOutStr, duration: durationText(log), timeInDay: dayLabel(log.timeIn), timeOutDay: dayLabel(log.timeOut) }
 }
 
 // "Tue, Dec 8" for a Firestore timestamp — so overnight duties show which day they ended on
@@ -462,8 +463,8 @@ function buildDayGroupedSheetWithTitle(XLSX, titleAoa, monthRecords, includeName
     dayRecs.forEach(r => {
       const status = !r.timeOut ? 'No Time Out' : r.status === 'late' ? 'Late' : 'Complete'
       const row = includeNameCol
-        ? [r._internName || '—', r._internEmail || '—', shiftMap[r.shift] || r.shift || '—', fmt(r.timeIn), fmt(r.timeOut), r.duration || '—', status]
-        : [shiftMap[r.shift] || r.shift || '—', fmt(r.timeIn), fmt(r.timeOut), r.duration || '—', status]
+        ? [r._internName || '—', r._internEmail || '—', shiftMap[r.shift] || r.shift || '—', fmt(r.timeIn), fmt(r.timeOut), durationText(r), status]
+        : [shiftMap[r.shift] || r.shift || '—', fmt(r.timeIn), fmt(r.timeOut), durationText(r), status]
       const dataRowIdx = aoa.length
       aoa.push([...row, ...Array(numCols - row.length).fill('')])
       styles[dataRowIdx] = status === 'No Time Out' ? 'data-warning' : status === 'Late' ? 'data-late' : 'data'
@@ -544,8 +545,8 @@ function buildDayGroupedSheet(XLSX, monthRecords, internMap, includeNameCol = tr
       const intern = internMap?.[r.uid]
       const status = !r.timeOut ? 'No Time Out' : r.status === 'late' ? 'Late' : 'Complete'
       const row = includeNameCol
-        ? [intern?.name || 'Unknown', intern?.email || '—', shiftMap[r.shift] || r.shift || '—', fmt(r.timeIn), fmt(r.timeOut), r.duration || '—', status]
-        : [shiftMap[r.shift] || r.shift || '—', fmt(r.timeIn), fmt(r.timeOut), r.duration || '—', status]
+        ? [intern?.name || 'Unknown', intern?.email || '—', shiftMap[r.shift] || r.shift || '—', fmt(r.timeIn), fmt(r.timeOut), durationText(r), status]
+        : [shiftMap[r.shift] || r.shift || '—', fmt(r.timeIn), fmt(r.timeOut), durationText(r), status]
       const dataRowIdx = aoa.length
       aoa.push(row)
       styles[dataRowIdx] = status === 'No Time Out' ? 'data-warning' : status === 'Late' ? 'data-late' : 'data'
@@ -635,7 +636,7 @@ function DownloadExcelModal({ interns, shiftSettings, onCancel }) {
             ? `${to12Hour(hrs.start)} – ${to12Hour(hrs.end)}${r.schedSource === 'adjustment' ? ' (adjusted)' : ''}`
             : shiftMap[r.shift] || r.shift || '—'
           const rowIdx = aoa.length
-          aoa.push([intern?.name || 'Unknown', intern?.email || '—', schedule, fmt(r.timeIn), fmt(r.timeOut), r.duration || '—', status])
+          aoa.push([intern?.name || 'Unknown', intern?.email || '—', schedule, fmt(r.timeIn), fmt(r.timeOut), durationText(r), status])
           styles[rowIdx] = status === 'No Time Out' ? 'data-warning' : status === 'Late' ? 'data-late' : 'data'
         })
 
@@ -777,7 +778,7 @@ function DownloadInternExcelModal({ intern, logs, onCancel }) {
             </div>
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 8, marginTop: 4 }}>
-            {[['📋 Records', logs.length], ['📅 Months', months.length], ['⏱ Hours', `${Math.floor(intern.hoursRendered || 0)}h`]].map(([label, val]) => (
+            {[['📋 Records', logs.length], ['📅 Months', months.length], ['⏱ Hours', `${formatHoursValue(totalCreditedMinutes(logs) / 60)}h`]].map(([label, val]) => (
               <div key={label} style={{ background: 'rgba(255,255,255,0.03)', borderRadius: 6, padding: '8px 12px', textAlign: 'center' }}>
                 <div style={{ fontSize: '1rem', fontWeight: 800, color: 'var(--accent)' }}>{val}</div>
                 <div style={{ fontSize: '0.62rem', color: 'var(--muted)', marginTop: 2 }}>{label}</div>
@@ -1817,6 +1818,7 @@ export default function AdminDashboard({ user, onLogout }) {
   const [showChangePw, setShowChangePw] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const [requests, setRequests] = useState([])
+  const [allRecords, setAllRecords] = useState([])   // every attendance record, used to add up hours
   const [reqLoaded, setReqLoaded] = useState(false)
   const menuRef = useRef(null)
   const presentRef = useRef(null)
@@ -1849,6 +1851,22 @@ export default function AdminDashboard({ user, onLogout }) {
       .catch(console.error)
       .finally(() => setLoadingData(false))
   }, [])
+
+  // Hours rendered are ADDED UP from the attendance records (never read from a stored counter),
+  // so editing a record or changing the hours policy (hours.js) fixes every total automatically.
+  const refreshTotals = () => getAllAttendanceInRange('2000-01-01', '2099-12-31').then(setAllRecords).catch(console.error)
+  useEffect(() => {
+    let active = true
+    getAllAttendanceInRange('2000-01-01', '2099-12-31')
+      .then(list => { if (active) setAllRecords(list) })
+      .catch(console.error)
+    return () => { active = false }
+  }, [])
+  const minutesByUid = useMemo(() => {
+    const totals = {}
+    allRecords.forEach(r => { totals[r.uid] = (totals[r.uid] || 0) + creditedMinutes(r) })
+    return totals
+  }, [allRecords])
 
   // Tasks stay live: a student changing a status (or another admin assigning) shows up instantly
   useEffect(() => subscribeAllTasks((list) => setTasks(list), console.error), [])
@@ -1915,10 +1933,11 @@ export default function AdminDashboard({ user, onLogout }) {
     if (timeOutDate && timeOutDate < timeInDate) timeOutDate.setDate(timeOutDate.getDate() + 1)
     await editAttendanceRecord(internUid, log.date, timeInDate, timeOutDate)
     setAttendanceLogs(await getAttendanceLogs(internUid))
+    refreshTotals()
     setEditingLog(null)
   }
 
-  const handleLogout = async () => { await logoutUser(); onLogout() }
+  const handleLogout = () => onLogout()   // App shows "Signing you out…" and signs out
 
   // "Present now": tap/click opens the list of who is in (hover works too); tap outside or Esc closes it
   useEffect(() => {
@@ -2091,7 +2110,7 @@ export default function AdminDashboard({ user, onLogout }) {
             <div className="ad-metric-desc">Interns currently clocked in</div>
             <button
               type="button" className="present-refresh-btn" title="Refresh" aria-label="Refresh present count"
-              onClick={async (e) => { e.stopPropagation(); setTodayAttendance(await getTodayAttendance()) }}
+              onClick={async (e) => { e.stopPropagation(); refreshTotals(); setTodayAttendance(await getTodayAttendance()) }}
             >
               <RefreshIcon />
             </button>
@@ -2244,7 +2263,7 @@ export default function AdminDashboard({ user, onLogout }) {
                               <ClockIcon /> {to12Hour(shiftSettings[intern.shift]?.start || '07:00')} – {to12Hour(shiftSettings[intern.shift]?.end || '15:00')}
                             </span>
                           </div>
-                          <div className="intern-td" data-label="Hours rendered"><strong>{formatHoursValue(intern.hoursRendered)}</strong> hrs</div>
+                          <div className="intern-td" data-label="Hours rendered"><strong>{formatHoursValue((minutesByUid[intern.uid] || 0) / 60)}</strong> hrs</div>
                           <div className="intern-td" data-label="Tasks"><strong>{done}/{internTasks.length}</strong> done</div>
                         </div>
                       )
@@ -2554,7 +2573,7 @@ export default function AdminDashboard({ user, onLogout }) {
                                     {timing.leftEarly > 0 && <span className="att-chip att-chip--under">Left early · {formatMins(timing.leftEarly)}</span>}
                                     {timing.overtime > 0 && <span className="att-chip att-chip--ot">Overtime · {formatMins(timing.overtime)}</span>}
                                   </div>
-                                  <div className="intern-td muted">{rec.duration || '—'}</div>
+                                  <div className="intern-td muted">{durationText(rec)}</div>
                                   <div>
                                     {incomplete
                                       ? <span className="att-flag" style={{ fontSize: '0.6rem' }}>⚠️ No out</span>
@@ -2581,7 +2600,7 @@ export default function AdminDashboard({ user, onLogout }) {
                       <div className="intern-avatar" style={avatarStyle(viewingAttendance.avatarColor)}>{getInitials(viewingAttendance.name)}</div>
                       <div>
                         <div className="attendance-intern-name">{viewingAttendance.name}</div>
-                        <div className="attendance-intern-sub">{viewingAttendance.email} · {formatHoursValue(viewingAttendance.hoursRendered)} hrs rendered</div>
+                        <div className="attendance-intern-sub">{viewingAttendance.email} · {formatHoursValue((minutesByUid[viewingAttendance.uid] || 0) / 60)} hrs rendered</div>
                       </div>
                     </div>
                     <div className="intern-table-header" style={{ gridTemplateColumns: '1.2fr 1fr 1fr 0.8fr 0.6fr' }}>

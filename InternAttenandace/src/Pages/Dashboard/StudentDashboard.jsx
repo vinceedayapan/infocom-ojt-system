@@ -2,10 +2,11 @@ import { useState, useEffect, useLayoutEffect, useRef } from 'react'
 import { flushSync } from 'react-dom'
 import './StudentDashboard.css'
 import { formatLog, getAvailableMonths, monthLabel, sumMinutes, formatHours, downloadMyExcel } from './attendanceUtils'
-import { getAttendanceLogs, updateTaskStatus, getUser, getShiftSettings, logoutUser, changePassword } from '../../firebase'
+import { getAttendanceLogs, updateTaskStatus, getShiftSettings, logoutUser, changePassword } from '../../firebase'
 import { getAdjustmentsFor, timeInScheduled, timeOutScheduled, resolveSchedule, pickActiveDate, toLocalDate, addDays, getRecordTiming, OVERTIME_MINUTES, subscribeMyRequests, subscribeProfile } from '../../schedule'
 import ScheduleSheet from './ScheduleSheet'
 import Dropdown from '../../components/Dropdown'
+import { totalCreditedMinutes, durationText } from '../../hours'
 import { subscribeMyTasks } from '../../tasks'
 import ThemePicker from '../../components/ThemePicker'
 import { subscribeAnnouncements, formatAnnouncementDate } from '../../announcements'
@@ -311,7 +312,6 @@ export default function StudentDashboard({ user, onLogout }) {
   const [loadingIn, setLoadingIn]       = useState(false)
   const [loadingOut, setLoadingOut]     = useState(false)
   const [error, setError]               = useState('')
-  const [hours, setHours]               = useState(user?.hoursRendered || 0)
   const [showChangePw, setShowChangePw] = useState(false)
   const [showTheme, setShowTheme]       = useState(false)
   const [expanded, setExpanded]         = useState(null)      // null | 'tasks' | 'attendance'
@@ -462,11 +462,6 @@ export default function StudentDashboard({ user, onLogout }) {
       setLogs(updated)
       const worked = result?.duration
       setToast({ tone: 'ok', text: `Timed out at ${formatClock(new Date())}.${worked ? ` You worked ${worked}.` : ''}` })
-      // Refresh total hours so the card updates without a page reload
-      try {
-        const fresh = await getUser(user.uid)
-        if (fresh) setHours(fresh.hoursRendered || 0)
-      } catch (e) { console.error(e) }
     } catch (err) {
       console.error(err)
       setConfirmOut(false)
@@ -698,8 +693,8 @@ export default function StudentDashboard({ user, onLogout }) {
       : lateNow ? 'Timing in now will be marked late' : `Duty starts at ${to12Hour(shiftCfg.start)}`
   } else if (timeState === 'timed-in') {
     statusNote = `Worked ${formatMinutes(workedMin)}`
-  } else if (todayLog?.duration) {
-    statusNote = `Worked ${todayLog.duration}`
+  } else if (todayLog?.timeOut) {
+    statusNote = `Worked ${durationText(todayLog)}`
   }
   let statusPill = null
   if (timeState !== 'idle' && todayLog) {
@@ -710,6 +705,8 @@ export default function StudentDashboard({ user, onLogout }) {
       : { tone: 'ok', label: early > 0 ? `Early · ${formatMinutes(early)}` : 'On time' }
   }
 
+  // Total hours are added up from the attendance records (the card updates by itself after time-out)
+  const hours     = totalCreditedMinutes(logs) / 60
   const hoursText = formatHours(Math.round(hours * 60))
   const hoursPct  = user?.hoursRequired ? Math.min(100, (hours / user.hoursRequired) * 100) : 0
 

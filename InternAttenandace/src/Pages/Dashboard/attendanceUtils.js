@@ -1,6 +1,8 @@
 // Helpers for the attendance panel on the student dashboard.
 // (Moved here from the old AttendancePage.jsx — behavior is unchanged.)
 
+import { durationText, creditedMinutes } from '../../hours'
+
 const TIME_FORMAT = { hour: '2-digit', minute: '2-digit', hour12: true }
 
 export function formatLog(log) {
@@ -9,7 +11,7 @@ export function formatLog(log) {
   const dateStr    = log.date
     ? new Date(log.date + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', weekday: 'short' })
     : '—'
-  return { date: dateStr, timeIn: timeInStr, timeOut: timeOutStr, duration: log.duration || '—' }
+  return { date: dateStr, timeIn: timeInStr, timeOut: timeOutStr, duration: durationText(log) }
 }
 
 // ["2026-12", "2026-11", ...] newest first
@@ -24,15 +26,9 @@ export function monthLabel(ym) {
     .toLocaleDateString('en-US', { month: 'long', year: 'numeric' })
 }
 
-// Adds up durations stored as "8h 03m"
+// Adds up the minutes that count toward hours (see hours.js; worked out from the clock times)
 export function sumMinutes(logs) {
-  return logs
-    .filter(l => l.duration && l.duration !== '—')
-    .reduce((acc, l) => {
-      const match = l.duration.match(/(\d+)h\s*(\d+)m/)
-      if (!match) return acc
-      return acc + parseInt(match[1]) * 60 + parseInt(match[2])
-    }, 0)
+  return logs.reduce((sum, l) => sum + creditedMinutes(l), 0)
 }
 
 // 500 minutes -> "8.33"
@@ -67,7 +63,7 @@ export async function downloadMyExcel(user, logs) {
       'Shift':     shiftMap[r.shift] || r.shift || '—',
       'Time In':   fmt(r.timeIn),
       'Time Out':  fmt(r.timeOut),
-      'Duration':  r.duration || '—',
+      'Duration':  durationText(r),
       'Status':    !r.timeOut ? 'No Time Out' : r.status === 'late' ? 'Late' : 'Complete',
     }))
 

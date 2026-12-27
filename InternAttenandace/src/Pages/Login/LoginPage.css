@@ -292,6 +292,18 @@
   .lp-title { font-size: 1.7rem; margin-bottom: 22px; }
 }
 
+/* Small spinner inside the Sign in button while signing in */
+.lp-spinner {
+  width: 15px;
+  height: 15px;
+  border: 2px solid rgba(255, 255, 255, 0.35);
+  border-top-color: #ffffff;
+  border-radius: 50%;
+  animation: lp-spin 0.7s linear infinite;
+}
+@keyframes lp-spin { to { transform: rotate(360deg); } }
+
 @media (prefers-reduced-motion: reduce) {
   .lp * { transition: none !important; }
+  .lp-spinner { animation: none; }
 }

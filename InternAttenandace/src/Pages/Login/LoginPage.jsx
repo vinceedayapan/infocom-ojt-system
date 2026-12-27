@@ -61,7 +61,7 @@ const ArrowIcon = () => (
   </Icon>
 )
 
-export default function LoginPage({ onLogin }) {
+export default function LoginPage({ onLogin, onStart, onFail }) {
   const [showPassword, setShowPassword] = useState(false)
   const [loading, setLoading]           = useState(false)
   const [resetting, setResetting]       = useState(false)
@@ -81,6 +81,7 @@ export default function LoginPage({ onLogin }) {
     setError('')
     setNotice('')
     setLoading(true)
+    if (onStart) onStart()          // App shows the "Signing you in…" screen
     try {
       // "Remember me": keep the session across browser restarts, or only for this tab.
       try {
@@ -95,6 +96,7 @@ export default function LoginPage({ onLogin }) {
       onLogin(user.role, user)
     } catch (err) {
       setError(getFriendlyError(err.code))
+      if (onFail) onFail()          // hide that screen again and show the error
     } finally {
       setLoading(false)
     }
@@ -201,7 +203,7 @@ export default function LoginPage({ onLogin }) {
             </div>
 
             <button type="submit" className="lp-submit" disabled={loading}>
-              {loading ? 'Signing in…' : <>Sign in <ArrowIcon /></>}
+              {loading ? <><span className="lp-spinner" aria-hidden="true" /> Signing in…</> : <>Sign in <ArrowIcon /></>}
             </button>
           </form>
         </section>
